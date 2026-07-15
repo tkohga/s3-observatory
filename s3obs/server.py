@@ -1,0 +1,67 @@
+import json
+import mimetypes
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import urlparse
+from .db import Store
+from .catalog import Catalog
+from .sync import CatalogSync
+from .pipeline import Observatory, SafetyError
+
+ROOT = Path(__file__).resolve().parent.parent
+store = Store(); observatory = Observatory(store)
+
+class Handler(BaseHTTPRequestHandler):
+    def send_json(self, value, status=200):
+        body=json.dumps(value,ensure_ascii=False).encode(); self.send_response(status)
+        self.send_header("Content-Type","application/json; charset=utf-8"); self.send_header("Content-Length",len(body)); self.end_headers(); self.wfile.write(body)
+
+    def body(self):
+        try: return json.loads(self.rfile.read(int(self.headers.get("Content-Length",0))) or b"{}")
+        except json.JSONDecodeError: return {}
+
+    def do_GET(self):
+        path=urlparse(self.path).path
+        if path=="/api/state": return self.send_json(observatory.state())
+        if path=="/api/candidates":
+            rows=store.all("SELECT * FROM candidates ORDER BY detected_at DESC")
+            for r in rows: r["checks"]=json.loads(r["checks"])
+            return self.send_json(rows)
+        if path=="/api/events": return self.send_json(store.all("SELECT * FROM events ORDER BY id DESC LIMIT 20"))
+        if path=="/api/missions": return self.send_json(store.all("SELECT * FROM missions ORDER BY id DESC LIMIT 20"))
+        if path=="/api/catalog": return self.send_json(store.all("SELECT * FROM known_objects ORDER BY id DESC LIMIT 200"))
+        if path=="/api/catalog/syncs": return self.send_json(store.all("SELECT * FROM catalog_syncs ORDER BY id DESC LIMIT 20"))
+        if path.startswith("/api/report/"):
+            try: return self.send_json(observatory.report(path.rsplit('/',1)[-1]))
+            except PermissionError as e: return self.send_json({"error":str(e)},403)
+        file = ROOT / "web" / ("index.html" if path=="/" else path.lstrip("/"))
+        if file.is_file() and (ROOT/"web") in file.resolve().parents:
+            data=file.read_bytes(); self.send_response(200); self.send_header("Content-Type",mimetypes.guess_type(file)[0] or "application/octet-stream"); self.end_headers(); return self.wfile.write(data)
+        self.send_error(404)
+
+    def do_POST(self):
+        path=urlparse(self.path).path
+        if path=="/api/run":
+            try: return self.send_json({"started":observatory.start(self.body())},202)
+            except ValueError as e: return self.send_json({"error":str(e)},400)
+            except SafetyError as e: return self.send_json({"error":str(e)},409)
+        if path=="/api/catalog":
+            try: return self.send_json({"id":Catalog(store).add(self.body())},201)
+            except ValueError as e: return self.send_json({"error":str(e)},400)
+        if path=="/api/catalog/sync":
+            value=self.body()
+            try: return self.send_json(CatalogSync(store).run(value.get("source"),value.get("ra"),value.get("dec"),value.get("radius_arcmin",15)),201)
+            except ValueError as e: return self.send_json({"error":str(e)},400)
+            except Exception as e: return self.send_json({"error":f"外部カタログ同期に失敗しました: {e}"},502)
+        if path.startswith("/api/candidates/") and path.endswith("/review"):
+            cid=path.split("/")[3]
+            try: observatory.review(cid,self.body().get("action")); return self.send_json({"ok":True})
+            except (ValueError,KeyError) as e: return self.send_json({"error":str(e)},400)
+        self.send_error(404)
+
+    def log_message(self, fmt, *args): pass
+
+def run(host="127.0.0.1", port=8787):
+    print(f"S3 Observatory: http://{host}:{port}")
+    try: ThreadingHTTPServer((host,port),Handler).serve_forever()
+    except KeyboardInterrupt: print("\n停止しました")

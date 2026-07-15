@@ -1,0 +1,49 @@
+import json
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+from s3obs.db import Store
+from s3obs.sync import CatalogSync, parse_angle
+
+class FakeHttp:
+    def __init__(self,responses): self.responses=list(responses); self.calls=[]
+    def request(self,url,fields=None,headers=None,max_bytes=5_000_000):
+        self.calls.append((url,fields,headers)); return self.responses.pop(0)
+
+class SyncTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(); self.store=Store(self.tmp.name+"/test.db")
+    def tearDown(self): self.tmp.cleanup()
+
+    def test_vsx_sync_imports_and_upserts(self):
+        xml=b"""<VSXObjects><VSXObject><Name>V Test</Name><RA2000>10.25</RA2000>
+          <Declination2000>-2.5</Declination2000></VSXObject></VSXObjects>"""
+        sync=CatalogSync(self.store,FakeHttp([xml,xml]))
+        self.assertEqual(sync.run("vsx",10,-2,5)["imported"],1)
+        sync.run("vsx",10,-2,5)
+        self.assertEqual(self.store.all("SELECT COUNT(*) count FROM known_objects")[0]["count"],1)
+        self.assertEqual(self.store.all("SELECT status FROM catalog_syncs ORDER BY id DESC")[0]["status"],"completed")
+
+    @patch.dict(os.environ,{"TNS_API_KEY":"secret","TNS_BOT_ID":"42","TNS_BOT_NAME":"s3obs"})
+    def test_tns_sync_fetches_exact_object_coordinates(self):
+        search=json.dumps({"data":{"reply":[{"prefix":"AT","objname":"2026abc"}]}}).encode()
+        detail=json.dumps({"data":{"reply":{"ra":"12:00:00","dec":"+30:00:00"}}}).encode()
+        http=FakeHttp([search,detail]); result=CatalogSync(self.store,http).run("tns",180,30,5)
+        self.assertEqual(result["imported"],1)
+        obj=self.store.all("SELECT * FROM known_objects")[0]
+        self.assertEqual((obj["ra"],obj["dec"]),(180,30))
+        self.assertNotIn("secret",str(http.calls[0][2]))
+
+    def test_tns_requires_credentials_and_records_failure(self):
+        with patch.dict(os.environ,{},clear=True), self.assertRaises(ValueError):
+            CatalogSync(self.store,FakeHttp([])).run("tns",10,20,5)
+        row=self.store.all("SELECT * FROM catalog_syncs")[0]
+        self.assertEqual(row["status"],"failed")
+
+    def test_angle_parsing_and_range_validation(self):
+        self.assertEqual(parse_angle("01:00:00",True),15)
+        self.assertEqual(parse_angle("-30:30:00"),-30.5)
+        with self.assertRaises(ValueError): CatalogSync(self.store,FakeHttp([])).run("vsx",400,0,5)
+
+if __name__=="__main__": unittest.main()

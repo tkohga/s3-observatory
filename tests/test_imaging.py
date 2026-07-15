@@ -1,0 +1,74 @@
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from s3obs.imaging import analyze_pair, associate_sources, frame_quality, read_fits, subtract
+
+def card(key, value=None):
+    text = key.ljust(8) if value is None else f"{key:<8}= {str(value):>20}"
+    return text.ljust(80).encode("ascii")
+
+def fits16(width, height, values):
+    header = b"".join((card("SIMPLE", "T"), card("BITPIX", 16), card("NAXIS", 2),
+                       card("NAXIS1", width), card("NAXIS2", height), card("END")))
+    header += b" " * ((2880 - len(header) % 2880) % 2880)
+    pixels = b"".join(struct.pack(">h", value) for value in values)
+    return header + pixels + b"\0" * ((2880 - len(pixels) % 2880) % 2880)
+
+class ImagingTests(unittest.TestCase):
+    @staticmethod
+    def source(x, y, fwhm=2.0, elongation=1.1):
+        return {"x":x, "y":y, "fwhm":fwhm, "elongation":elongation,
+                "score":90, "snr":12, "flux":100}
+    def test_reads_two_dimensional_fits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "frame.fits"
+            path.write_bytes(fits16(3, 2, [1,2,3,4,5,6]))
+            image = read_fits(path)
+        self.assertEqual((image["width"], image["height"]), (3,2))
+        self.assertEqual(image["pixels"], [[1,2,3],[4,5,6]])
+
+    def test_rejects_truncated_fits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "broken.fits"
+            path.write_bytes(fits16(3, 2, [1,2,3,4,5,6])[:2882])
+            with self.assertRaises(ValueError): read_fits(path)
+
+    def test_detects_new_point_source(self):
+        reference = [[100 + (x+y)%3 for x in range(15)] for y in range(15)]
+        science = [row[:] for row in reference]
+        for dy,row in enumerate(((6,12,6),(12,35,12),(6,12,6)), start=6):
+            for dx,value in enumerate(row,start=6): science[dy][dx] += value
+        result = analyze_pair(science, reference)
+        self.assertEqual(len(result["sources"]), 1)
+        source = result["sources"][0]
+        self.assertAlmostEqual(source["x"], 7, places=1)
+        self.assertAlmostEqual(source["y"], 7, places=1)
+        self.assertGreaterEqual(source["score"], 80)
+
+    def test_quality_and_dimension_guard(self):
+        quality = frame_quality([[1,1,1],[1,9,1],[1,1,1]])
+        self.assertEqual(quality["background"], 1)
+        with self.assertRaises(ValueError): subtract([[1]], [[1,2]])
+
+    def test_associates_persistent_source_and_rejects_single_frame(self):
+        frames = [[self.source(10,10)], [self.source(10.1,10)], [],
+                  [self.source(9.9,10.1)], [self.source(10,10)]]
+        tracks = associate_sources(frames)
+        self.assertEqual(tracks[0]["classification"], "persistent_point_source")
+        self.assertTrue(tracks[0]["accepted"])
+        self.assertEqual(tracks[0]["frames_seen"], 4)
+        single = associate_sources([[self.source(3,3)], [], [], [], []])[0]
+        self.assertEqual(single["classification"], "single_frame")
+
+    def test_classifies_hot_pixel_linear_artifact_and_motion(self):
+        hot = associate_sources([[self.source(4,4,.2)] for _ in range(4)])[0]
+        self.assertEqual(hot["classification"], "hot_pixel")
+        line = associate_sources([[self.source(5,5,2,3.2)] for _ in range(4)])[0]
+        self.assertEqual(line["classification"], "linear_artifact")
+        moving_frames = [[self.source(5+i,8)] for i in range(5)]
+        moving = associate_sources(moving_frames, tolerance=1.5)[0]
+        self.assertEqual(moving["classification"], "moving_object")
+        self.assertFalse(moving["accepted"])
+
+if __name__ == "__main__": unittest.main()

@@ -1,0 +1,86 @@
+import os
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+from s3obs.db import Store
+from s3obs.catalog import Catalog
+from s3obs.pipeline import Observatory, SafetyError
+
+class PipelineTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(); self.store=Store(self.tmp.name+"/test.db"); self.obs=Observatory(self.store)
+    def tearDown(self): self.tmp.cleanup()
+    def test_report_requires_human_approval(self):
+        self.obs._seed_candidate("M101",210.8,54.3); c=self.store.all("SELECT id FROM candidates")[0]
+        with self.assertRaises(PermissionError): self.obs.report(c["id"])
+        self.obs.review(c["id"],"approve")
+        report=self.obs.report(c["id"])
+        self.assertFalse(report["submission_enabled"])
+    def test_invalid_review_action(self):
+        self.obs._seed_candidate("M101",210.8,54.3); c=self.store.all("SELECT id FROM candidates")[0]
+        with self.assertRaises(ValueError): self.obs.review(c["id"],"send-now")
+
+    def test_observation_plan_validation(self):
+        plan = self.obs.validate_plan({"target":"M31", "ra":10.6847, "dec":41.269, "exposure":20, "frames":30})
+        self.assertEqual(plan["target"], "M31")
+        for invalid in ({"ra":360}, {"dec":-91}, {"exposure":0}, {"frames":2}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.obs.validate_plan(invalid)
+
+    @patch.dict(os.environ, {"S3OBS_EMERGENCY_STOP":"true"})
+    def test_safety_interlock_blocks_start(self):
+        with self.assertRaises(SafetyError): self.obs.start({})
+        self.assertFalse(self.obs.running)
+        self.assertFalse(self.obs.state()["safety"]["safe"])
+        self.assertEqual(self.store.all("SELECT COUNT(*) count FROM missions")[0]["count"], 0)
+
+    @patch("s3obs.pipeline.threading.Thread")
+    def test_start_persists_running_mission(self, thread):
+        self.assertTrue(self.obs.start({"target":"M31", "ra":10, "dec":41, "exposure":10, "frames":18}))
+        mission = self.store.all("SELECT * FROM missions")[0]
+        self.assertEqual(mission["target"], "M31")
+        self.assertEqual(mission["status"], "running")
+        thread.return_value.start.assert_called_once()
+
+    def test_seed_candidate_persists_all_fields_once(self):
+        self.obs._seed_candidate("M101", 210.8, 54.3)
+        self.obs._seed_candidate("M101", 210.8, 54.3)
+        candidates = self.store.all("SELECT * FROM candidates")
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["status"], "review")
+        self.assertEqual(candidates[0]["target"], "M101")
+
+    @patch("s3obs.pipeline.time.sleep", return_value=None)
+    def test_demo_sequence_reaches_review_queue(self, _sleep):
+        self.obs.plan = self.obs.validate_plan({"target":"M31", "ra":10.6847, "dec":41.269, "exposure":20, "frames":30})
+        self.obs._run()
+        state = self.obs.state()
+        self.assertEqual(state["progress"], 100)
+        self.assertEqual(state["stage"], "レビュー待ち")
+        self.assertEqual(state["counts"]["review"], 1)
+        self.assertTrue(self.store.all("SELECT id FROM events WHERE level='success'"))
+        self.assertEqual(self.store.all("SELECT target FROM candidates")[0]["target"], "M31")
+
+    @patch("s3obs.pipeline.time.sleep", return_value=None)
+    def test_mission_is_marked_completed(self, _sleep):
+        p = self.obs.plan
+        mission_id = self.store.execute("""INSERT INTO missions
+            (target,ra,dec,exposure,frames,status,started_at) VALUES(?,?,?,?,?,'running','now')""",
+            (p["target"],p["ra"],p["dec"],p["exposure"],p["frames"]))
+        self.obs._run(mission_id)
+        mission = self.store.all("SELECT * FROM missions WHERE id=?", (mission_id,))[0]
+        self.assertEqual(mission["status"], "completed")
+        self.assertIsNotNone(mission["finished_at"])
+
+    @patch("s3obs.pipeline.time.sleep", return_value=None)
+    def test_known_object_is_excluded_before_review(self, _sleep):
+        p=self.obs.plan
+        Catalog(self.store).add({"name":"Known object","kind":"known_transient",
+                                 "ra":p["ra"]+.0124,"dec":p["dec"]-.0062,
+                                 "match_radius_arcsec":30})
+        self.obs._run()
+        self.assertEqual(self.store.all("SELECT COUNT(*) count FROM candidates")[0]["count"],0)
+        self.assertTrue(self.store.all("SELECT id FROM events WHERE title='既知天体を除外'"))
+
+if __name__ == "__main__": unittest.main()

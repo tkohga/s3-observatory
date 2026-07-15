@@ -1,0 +1,19 @@
+const $=s=>document.querySelector(s);let lastCandidateCount=0;
+setInterval(()=>{$('#clock').textContent=new Date().toISOString().slice(11,19)},1000);
+async function api(path,options){const r=await fetch(path,options);const j=await r.json();if(!r.ok)throw Error(j.error||'Request failed');return j}
+async function refresh(){
+ const [s,cs,es,ms,ks]=await Promise.all([api('/api/state'),api('/api/candidates'),api('/api/events'),api('/api/missions'),api('/api/catalog')]);
+ $('#stage').textContent=s.stage;$('#progress').textContent=s.progress+'%';$('#bar').style.width=s.progress+'%';$('#run').disabled=s.running;$('#run').textContent=s.running?'観測シーケンス実行中…':'観測を開始 →';$('#mode').textContent=s.mode.toUpperCase();$('#found').textContent=cs.length;$('#review').textContent=s.counts.review||0;$('#observed').textContent=es.some(e=>e.title==='自動撮影')?1:0;
+ $('#events').innerHTML=es.slice(0,5).map(e=>`<div class="event"><time>${e.at.slice(11,19)}</time><div><b>${e.title}</b><small>${e.detail}</small></div></div>`).join('');
+ $('#safety').innerHTML=s.safety.checks.map(c=>`<span class="${c.safe?'safe':'unsafe'}">${c.safe?'✓':'!'} ${c.name} ${c.detail}</span>`).join('');
+ $('#last-mission').textContent=ms.length?`前回: ${ms[0].target} / ${ms[0].status}`:'観測履歴なし';
+ $('#catalog-list').innerHTML=ks.slice(0,8).map(k=>`<span>${k.name} · ${k.kind} · ${k.ra.toFixed(4)}°, ${k.dec.toFixed(4)}° · ${k.match_radius_arcsec}″</span>`).join('')||'<small>ローカルキャッシュは空です</small>';
+ if(cs.length)$('#candidates').innerHTML=cs.map(c=>`<article class="candidate-card"><div class="candidate-top"><div><span class="candidate-id">${c.id}</span><h4>${c.target} 付近</h4><p>RA ${c.ra.toFixed(4)}° / Dec ${c.dec>=0?'+':''}${c.dec.toFixed(4)}° ・ ${c.magnitude.toFixed(1)} mag ・ S/N ${c.snr}</p></div><div class="score">${c.score}<small>/100</small></div></div><p>${c.reason}</p><div class="chips">${c.checks.map(x=>`<span class="chip ${x.state}">${x.name}: ${x.detail}</span>`).join('')}</div><div class="actions">${c.status==='review'?`<button class="approve" onclick="review('${c.id}','approve')">承認する</button><button onclick="review('${c.id}','hold')">保留</button><button onclick="review('${c.id}','reject')">除外</button>`:c.status==='approved'?`<button class="approve" onclick="report('${c.id}')">報告下書きを表示</button><span class="chip">承認済み</span>`:`<span class="chip warn">除外済み</span>`}</div></article>`).join('');
+ lastCandidateCount=cs.length;
+}
+$('#run').onclick=async()=>{try{const plan={target:$('#target').value,ra:$('#ra').value,dec:$('#dec').value,exposure:$('#exposure').value,frames:$('#frames').value};await api('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(plan)});refresh()}catch(e){alert(e.message)}};
+$('#add-catalog').onclick=async()=>{try{const value={name:$('#cat-name').value,kind:$('#cat-kind').value,ra:$('#cat-ra').value,dec:$('#cat-dec').value,match_radius_arcsec:$('#cat-radius').value};await api('/api/catalog',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});$('#cat-name').value='';refresh()}catch(e){alert(e.message)}};
+async function syncCatalog(source){try{const value={source,ra:$('#ra').value,dec:$('#dec').value,radius_arcmin:15};const result=await api('/api/catalog/sync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});alert(`${source.toUpperCase()}から${result.imported}件を同期しました`);refresh()}catch(e){alert(e.message)}}
+async function review(id,action){await api(`/api/candidates/${id}/review`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})});refresh()}
+async function report(id){try{const j=await api(`/api/report/${id}`);$('#dialog-body').innerHTML=`<p class="eyebrow">TNS DISCOVERY REPORT — DRAFT ONLY</p><h3>提出前レビュー</h3><pre>${JSON.stringify(j,null,2)}</pre>`;$('#dialog').showModal()}catch(e){alert(e.message)}}
+refresh();setInterval(refresh,1500);

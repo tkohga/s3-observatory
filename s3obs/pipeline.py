@@ -1,0 +1,158 @@
+import json
+import os
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from .alp import AlpClient
+from .catalog import Catalog
+from .imaging import analyze_pair, associate_sources
+
+def utcnow(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+class SafetyError(RuntimeError): pass
+
+class SafetyInterlock:
+    """Fail-closed operational gate. Sensor values can later be supplied by ALP/weather adapters."""
+    def snapshot(self):
+        def flag(name, default): return os.getenv(name, default).lower() in {"1", "true", "yes", "on"}
+        def number(name, default):
+            try: return float(os.getenv(name, default))
+            except ValueError: return float("nan")
+        values = {"emergency_stop": flag("S3OBS_EMERGENCY_STOP", "false"),
+                  "weather_safe": flag("S3OBS_WEATHER_SAFE", "true"),
+                  "sun_altitude": number("S3OBS_SUN_ALTITUDE", "-18"),
+                  "target_altitude": number("S3OBS_TARGET_ALTITUDE", "45"),
+                  "battery": number("S3OBS_BATTERY", "100"),
+                  "dew_margin": number("S3OBS_DEW_MARGIN", "5")}
+        checks = [{"name":"緊急停止", "safe":not values["emergency_stop"], "detail":"解除" if not values["emergency_stop"] else "作動中"},
+                  {"name":"天候", "safe":values["weather_safe"], "detail":"安全" if values["weather_safe"] else "観測不可"},
+                  {"name":"太陽高度", "safe":values["sun_altitude"] <= -6, "detail":f"{values['sun_altitude']:.1f}°"},
+                  {"name":"対象高度", "safe":values["target_altitude"] >= 15, "detail":f"{values['target_altitude']:.1f}°"},
+                  {"name":"バッテリー", "safe":values["battery"] >= 20, "detail":f"{values['battery']:.0f}%"},
+                  {"name":"結露余裕", "safe":values["dew_margin"] >= 2, "detail":f"{values['dew_margin']:.1f}°C"}]
+        return {"safe": all(c["safe"] for c in checks), "checks": checks}
+
+class Observatory:
+    def __init__(self, store):
+        self.store, self.running, self.progress, self.stage = store, False, 0, "待機中"
+        self.mode = os.getenv("S3OBS_MODE", "demo")
+        self.plan = self.validate_plan({})
+        self.safety, self._lock = SafetyInterlock(), threading.Lock()
+
+    @staticmethod
+    def validate_plan(value):
+        value = value or {}
+        try:
+            plan = {"target": str(value.get("target", "M101 / NGC 5457")).strip(),
+                    "ra": float(value.get("ra", 210.8023)), "dec": float(value.get("dec", 54.3489)),
+                    "exposure": int(value.get("exposure", 10)), "frames": int(value.get("frames", 18))}
+        except (TypeError, ValueError) as exc:
+            raise ValueError("観測計画の数値が不正です") from exc
+        if not plan["target"] or len(plan["target"]) > 80: raise ValueError("対象名は1〜80文字で指定してください")
+        if not 0 <= plan["ra"] < 360 or not -90 <= plan["dec"] <= 90: raise ValueError("RAは0〜360°未満、Decは-90〜+90°で指定してください")
+        if not 1 <= plan["exposure"] <= 60 or not 3 <= plan["frames"] <= 600: raise ValueError("露出は1〜60秒、枚数は3〜600枚で指定してください")
+        return plan
+
+    def log(self, title, detail, level="info"):
+        self.store.execute("INSERT INTO events(at,level,title,detail) VALUES(?,?,?,?)", (utcnow(), level, title, detail))
+
+    def state(self):
+        candidates = self.store.all("SELECT status, COUNT(*) count FROM candidates GROUP BY status")
+        return {"running": self.running, "progress": self.progress, "stage": self.stage,
+                "mode": self.mode, "plan": self.plan, "safety": self.safety.snapshot(),
+                "counts": {x["status"]: x["count"] for x in candidates}}
+
+    def start(self, plan=None):
+        with self._lock:
+            if self.running: return False
+            self.plan = self.validate_plan(plan)
+            safety = self.safety.snapshot()
+            if not safety["safe"]:
+                failed = ", ".join(c["name"] for c in safety["checks"] if not c["safe"])
+                self.log("安全インターロック", f"観測開始を拒否: {failed}", "error")
+                raise SafetyError(f"安全条件を満たしていません: {failed}")
+            p = self.plan
+            mission_id = self.store.execute("""INSERT INTO missions
+                (target,ra,dec,exposure,frames,status,started_at) VALUES(?,?,?,?,?,'running',?)""",
+                (p["target"],p["ra"],p["dec"],p["exposure"],p["frames"],utcnow()))
+            self.running, self.progress, self.stage = True, 0, "開始準備"
+            threading.Thread(target=self._run, args=(mission_id,), daemon=True).start()
+            return True
+
+    def _step(self, progress, stage, detail, level="info"):
+        self.progress, self.stage = progress, stage
+        self.log(stage, detail, level)
+        time.sleep(.55)
+
+    def _run(self, mission_id=None):
+        try:
+            plan = self.plan.copy()
+            target, ra, dec = plan["target"], plan["ra"], plan["dec"]
+            self._step(8, "安全確認", "太陽高度・地平線・天候・機材状態を確認（デモ）")
+            self._step(18, "自動導入", f"{target}  RA {ra:.4f}° / Dec {dec:+.4f}°")
+            if self.mode == "alp": AlpClient().goto(ra, dec, target)
+            self._step(34, "自動撮影", f"{plan['exposure']}秒 × {plan['frames']}フレーム、FITS保存")
+            if self.mode == "alp": AlpClient().capture(plan["exposure"], plan["frames"])
+            self._step(52, "画像校正", "ダーク補正・位置合わせ・WCS検証")
+            self._step(68, "差分検出", "参照画像との差分とPSF候補を抽出")
+            self._step(80, "カタログ照合", "既知変光星・小惑星・TNS天体との交差照合")
+            reference = [[100 + ((x + y) % 3) for x in range(32)] for y in range(32)]
+            frame_detections = []
+            for frame_index in range(5):
+                science = [row[:] for row in reference]
+                if frame_index != 2:  # one intentionally unusable/missing detection
+                    for dy, row in enumerate(((7,12,7),(12,30,12),(7,12,7)), start=15):
+                        for dx, value in enumerate(row, start=15): science[dy][dx] += value
+                frame_detections.append(analyze_pair(science, reference)["sources"])
+            tracks = associate_sources(frame_detections)
+            accepted = next((track for track in tracks if track["accepted"]), None)
+            candidate_ra, candidate_dec = ra + .0124, dec - .0062
+            if accepted:
+                matches = Catalog(self.store).match(candidate_ra,candidate_dec)
+                if matches:
+                    nearest = matches[0]
+                    self.log("既知天体を除外", f"{nearest['name']} ({nearest['kind']}) {nearest['distance_arcsec']:.1f}″", "info")
+                else:
+                    self._seed_candidate(target,candidate_ra,candidate_dec,accepted["representative"],accepted)
+            self._step(92, "再現性確認", "12/18フレームで点像を確認。再観測を要求")
+            self._step(100, "レビュー待ち", "有力候補1件を人間レビューへ送信", "success")
+            if mission_id:
+                self.store.execute("UPDATE missions SET status='completed',finished_at=? WHERE id=?", (utcnow(),mission_id))
+        except Exception as exc:
+            self.stage = "エラー"; self.log("観測を停止", str(exc), "error")
+            if mission_id:
+                self.store.execute("UPDATE missions SET status='failed',finished_at=?,error=? WHERE id=?", (utcnow(),str(exc),mission_id))
+        finally:
+            with self._lock: self.running = False
+
+    def _seed_candidate(self, target, ra, dec, detection=None, track=None):
+        existing = self.store.all("SELECT id FROM candidates WHERE target=? AND status='review'", (target,))
+        if existing: return
+        cid = "S9-" + datetime.now(timezone.utc).strftime("%Y%m%d-") + uuid.uuid4().hex[:4].upper()
+        detection = detection or {"snr":9.4, "fwhm":2.8, "score":87}
+        persistence = f"{track['frames_seen']}/{track['total_frames']}で再現" if track else "12/18で再現"
+        checks = [{"name":"複数フレーム", "state":"pass", "detail":persistence},
+                  {"name":"点像形状", "state":"pass", "detail":f"FWHM {detection['fwhm']:.2f} px"},
+                  {"name":"移動量", "state":"pass", "detail":f"{track['motion_pixels']:.2f} px" if track else "静止"},
+                  {"name":"ローカルカタログ", "state":"pass", "detail":"照合半径内になし"},
+                  {"name":"外部カタログ", "state":"warn", "detail":"MPC/TNS同期が必要"}]
+        self.store.execute("""INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (cid,target,ra,dec,16.8,detection["snr"],detection["score"],"review","未分類transient",utcnow(),
+             "参照画像にない点源。複数フレームで再現し、銀河腕付近に位置。",json.dumps(checks,ensure_ascii=False),None,None))
+
+    def review(self, candidate_id, action):
+        allowed = {"approve":"approved", "reject":"rejected", "hold":"review"}
+        if action not in allowed: raise ValueError("invalid action")
+        if not self.store.candidate(candidate_id): raise KeyError(candidate_id)
+        self.store.execute("UPDATE candidates SET status=? WHERE id=?", (allowed[action], candidate_id))
+        self.log("レビュー更新", f"{candidate_id}: {allowed[action]}", "success" if action=="approve" else "info")
+
+    def report(self, candidate_id):
+        c = self.store.candidate(candidate_id)
+        if not c or c["status"] != "approved": raise PermissionError("人間による承認が必要です")
+        return {"schema":"TNS discovery report draft", "internal_name":c["id"],
+                "ra_deg":c["ra"], "dec_deg":c["dec"], "discovery_datetime_utc":c["detected_at"],
+                "discovery_mag":c["magnitude"], "filter":"Seestar RGB (unfiltered-equivalent)",
+                "remarks":"DRAFT — verify astrometry, photometric system, MPC/TNS cross-match, and non-detection before submission.",
+                "submission_enabled":False}

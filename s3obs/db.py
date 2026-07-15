@@ -1,0 +1,57 @@
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from threading import Lock
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS candidates (
+ id TEXT PRIMARY KEY, target TEXT NOT NULL, ra REAL NOT NULL, dec REAL NOT NULL,
+ magnitude REAL NOT NULL, snr REAL NOT NULL, score INTEGER NOT NULL,
+ status TEXT NOT NULL, kind TEXT NOT NULL, detected_at TEXT NOT NULL,
+ reason TEXT NOT NULL, checks TEXT NOT NULL, image_before TEXT, image_after TEXT
+);
+CREATE TABLE IF NOT EXISTS events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, level TEXT NOT NULL,
+ title TEXT NOT NULL, detail TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS missions (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, ra REAL NOT NULL, dec REAL NOT NULL,
+ exposure INTEGER NOT NULL, frames INTEGER NOT NULL, status TEXT NOT NULL,
+ started_at TEXT NOT NULL, finished_at TEXT, error TEXT
+);
+CREATE TABLE IF NOT EXISTS known_objects (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL,
+ ra REAL NOT NULL, dec REAL NOT NULL, match_radius_arcsec REAL NOT NULL, source TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS known_objects_dec ON known_objects(dec);
+CREATE TABLE IF NOT EXISTS catalog_syncs (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, status TEXT NOT NULL,
+ started_at TEXT NOT NULL, finished_at TEXT, imported INTEGER NOT NULL DEFAULT 0, error TEXT
+);
+"""
+
+class Store:
+    def __init__(self, path="data/s3obs.db"):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.path, self.lock = path, Lock()
+        with closing(self.connect()) as db:
+            db.executescript(SCHEMA)
+
+    def connect(self):
+        db = sqlite3.connect(self.path)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def execute(self, sql, params=()):
+        with self.lock, closing(self.connect()) as db:
+            cur = db.execute(sql, params); db.commit(); return cur.lastrowid
+
+    def all(self, sql, params=()):
+        with closing(self.connect()) as db:
+            return [dict(r) for r in db.execute(sql, params)]
+
+    def candidate(self, candidate_id):
+        rows = self.all("SELECT * FROM candidates WHERE id=?", (candidate_id,))
+        if not rows: return None
+        row = rows[0]; row["checks"] = json.loads(row["checks"]); return row

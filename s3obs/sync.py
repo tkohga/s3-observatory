@@ -1,0 +1,72 @@
+import json
+import os
+from datetime import datetime, timezone
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+from xml.etree import ElementTree
+from .catalog import Catalog
+
+def utcnow(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+def parse_angle(value,is_ra=False):
+    text=str(value).strip()
+    if ":" not in text: return float(text)
+    sign=-1 if text.startswith("-") else 1; parts=text.lstrip("+-").split(":")
+    angle=float(parts[0])+float(parts[1])/60+float(parts[2])/3600
+    return (angle*15 if is_ra else sign*angle)
+
+class HttpClient:
+    def request(self, url, fields=None, headers=None, max_bytes=5_000_000):
+        data = urlencode(fields).encode() if fields is not None else None
+        request = Request(url,data=data,headers=headers or {},method="POST" if data else "GET")
+        with urlopen(request,timeout=25) as response:
+            body=response.read(max_bytes+1)
+            if len(body)>max_bytes: raise ValueError("catalog response is too large")
+            return body
+
+class CatalogSync:
+    VSX_URL="https://www.aavso.org/vsx/index.php"
+    TNS_URL="https://www.wis-tns.org/api/get"
+    def __init__(self,store,http=None): self.store,self.http=store,http or HttpClient()
+
+    def run(self,source,ra,dec,radius_arcmin=15):
+        ra,dec,radius_arcmin=float(ra),float(dec),float(radius_arcmin)
+        if not 0<=ra<360 or not -90<=dec<=90 or not .1<=radius_arcmin<=120: raise ValueError("同期範囲が不正です")
+        if source not in {"vsx","tns"}: raise ValueError("未対応の同期元です")
+        sync_id=self.store.execute("INSERT INTO catalog_syncs(source,status,started_at) VALUES(?,'running',?)",(source,utcnow()))
+        try:
+            imported=self._vsx(ra,dec,radius_arcmin) if source=="vsx" else self._tns(ra,dec,radius_arcmin)
+            self.store.execute("UPDATE catalog_syncs SET status='completed',finished_at=?,imported=? WHERE id=?",(utcnow(),imported,sync_id))
+            return {"sync_id":sync_id,"source":source,"imported":imported}
+        except Exception as exc:
+            self.store.execute("UPDATE catalog_syncs SET status='failed',finished_at=?,error=? WHERE id=?",(utcnow(),str(exc)[:500],sync_id))
+            raise
+
+    def _vsx(self,ra,dec,radius_arcmin):
+        query=urlencode({"view":"api.list","ra":ra,"dec":dec,"radius":radius_arcmin/60,"tomag":22,"format":"xml"})
+        root=ElementTree.fromstring(self.http.request(self.VSX_URL+"?"+query))
+        catalog=Catalog(self.store); imported=0
+        for item in root.findall(".//VSXObject"):
+            name=item.findtext("Name"); obj_ra=item.findtext("RA2000"); obj_dec=item.findtext("Declination2000")
+            if not name or obj_ra is None or obj_dec is None: continue
+            catalog.upsert({"name":name,"kind":"variable_star","ra":obj_ra,"dec":obj_dec,
+                            "match_radius_arcsec":5,"source":"AAVSO VSX"}); imported+=1
+        return imported
+
+    def _tns(self,ra,dec,radius_arcmin):
+        api_key,bot_id,bot_name=(os.getenv("TNS_API_KEY"),os.getenv("TNS_BOT_ID"),os.getenv("TNS_BOT_NAME"))
+        if not all((api_key,bot_id,bot_name)): raise ValueError("TNS_API_KEY / TNS_BOT_ID / TNS_BOT_NAME が必要です")
+        marker=json.dumps({"tns_id":int(bot_id),"type":"bot","name":bot_name},separators=(",",":"))
+        headers={"User-Agent":"tns_marker"+marker}
+        search={"ra":str(ra),"dec":str(dec),"radius":str(radius_arcmin),"units":"arcmin"}
+        result=json.loads(self.http.request(self.TNS_URL+"/search",{"api_key":api_key,"data":json.dumps(search)},headers))
+        catalog=Catalog(self.store); imported=0
+        for row in result.get("data",{}).get("reply",[])[:50]:
+            objname=str(row.get("objname","")); name=str(row.get("prefix","")+objname)
+            if not name: continue
+            detail=json.loads(self.http.request(self.TNS_URL+"/object",{"api_key":api_key,"data":json.dumps({"objname":objname})},headers))
+            reply=detail.get("data",{}).get("reply",{})
+            if reply.get("ra") is None or reply.get("dec") is None: continue
+            catalog.upsert({"name":name,"kind":"known_transient","ra":parse_angle(reply["ra"],True),
+                            "dec":parse_angle(reply["dec"]),"match_radius_arcsec":5,"source":"IAU TNS"}); imported+=1
+        return imported
