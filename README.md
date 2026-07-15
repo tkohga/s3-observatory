@@ -30,17 +30,15 @@ python3 -m unittest discover -s tests -v
 ```bash
 export S3OBS_MODE=alp
 export SEESTAR_ALP_URL=http://seestar-alp.local:5555
+export SEESTAR_ALP_DEVICE=1
+export SEESTAR_ALP_IMAGE_URL=http://seestar-alp.local:7556/1/vid
 python3 -m s3obs
 ```
 
-ALPのバージョン差を吸収するため、エンドポイントは環境変数で変更できます。
-
-```bash
-export SEESTAR_ALP_GOTO_PATH=/api/v1/telescope/0/goto
-export SEESTAR_ALP_CAPTURE_PATH=/api/v1/telescope/0/capture
-```
-
-現在の実機アダプターはJSON HTTPの薄い境界です。設置中のALP版に合わせて `s3obs/alp.py` のペイロードを確認してください。デモモードは実機に命令を送りません。
+管制画面はALP/Seestarの接続状態とライブ画像を表示します。導入にはALPの
+`goto_target`、撮影開始には`start_stack`アクションを使います。露出間隔は現在、
+ALP/Seestar側のスタック設定が適用され、S3 Observatoryの露出秒数・枚数は観測記録
+として保持されます。デモモードは実機に命令を送りません。
 
 ## 安全インターロック
 

@@ -39,6 +39,17 @@ class Observatory:
         self.mode = os.getenv("S3OBS_MODE", "demo")
         self.plan = self.validate_plan({})
         self.safety, self._lock = SafetyInterlock(), threading.Lock()
+        self.alp = AlpClient()
+        self._alp_status, self._alp_checked_at = None, 0
+
+    def alp_status(self):
+        if self.mode != "alp":
+            return {"online": False, "connected": False, "device": self.alp.device,
+                    "message": "デモモード（実機へ命令しません）"}
+        now = time.monotonic()
+        if self._alp_status is None or now - self._alp_checked_at >= 5:
+            self._alp_status, self._alp_checked_at = self.alp.status(), now
+        return self._alp_status
 
     @staticmethod
     def validate_plan(value):
@@ -59,9 +70,10 @@ class Observatory:
 
     def state(self):
         candidates = self.store.all("SELECT status, COUNT(*) count FROM candidates GROUP BY status")
+        alp = self.alp_status()
         return {"running": self.running, "progress": self.progress, "stage": self.stage,
                 "mode": self.mode, "plan": self.plan, "safety": self.safety.snapshot(),
-                "counts": {x["status"]: x["count"] for x in candidates}}
+                "alp": alp, "counts": {x["status"]: x["count"] for x in candidates}}
 
     def start(self, plan=None):
         with self._lock:
@@ -89,11 +101,12 @@ class Observatory:
         try:
             plan = self.plan.copy()
             target, ra, dec = plan["target"], plan["ra"], plan["dec"]
-            self._step(8, "安全確認", "太陽高度・地平線・天候・機材状態を確認（デモ）")
+            mode_detail = "ALP接続を含む実機モード" if self.mode == "alp" else "デモ（実機へ命令しません）"
+            self._step(8, "安全確認", f"太陽高度・地平線・天候・機材状態を確認: {mode_detail}")
             self._step(18, "自動導入", f"{target}  RA {ra:.4f}° / Dec {dec:+.4f}°")
-            if self.mode == "alp": AlpClient().goto(ra, dec, target)
-            self._step(34, "自動撮影", f"{plan['exposure']}秒 × {plan['frames']}フレーム、FITS保存")
-            if self.mode == "alp": AlpClient().capture(plan["exposure"], plan["frames"])
+            if self.mode == "alp": self.alp.goto(ra, dec, target)
+            self._step(34, "自動撮影", f"{plan['exposure']}秒 × {plan['frames']}フレームの観測計画でスタック開始")
+            if self.mode == "alp": self.alp.capture(plan["exposure"], plan["frames"])
             self._step(52, "画像校正", "ダーク補正・位置合わせ・WCS検証")
             self._step(68, "差分検出", "参照画像との差分とPSF候補を抽出")
             self._step(80, "カタログ照合", "既知変光星・小惑星・TNS天体との交差照合")
@@ -129,7 +142,7 @@ class Observatory:
     def _seed_candidate(self, target, ra, dec, detection=None, track=None):
         existing = self.store.all("SELECT id FROM candidates WHERE target=? AND status='review'", (target,))
         if existing: return
-        cid = "S9-" + datetime.now(timezone.utc).strftime("%Y%m%d-") + uuid.uuid4().hex[:4].upper()
+        cid = "S3-" + datetime.now(timezone.utc).strftime("%Y%m%d-") + uuid.uuid4().hex[:4].upper()
         detection = detection or {"snr":9.4, "fwhm":2.8, "score":87}
         persistence = f"{track['frames_seen']}/{track['total_frames']}で再現" if track else "12/18で再現"
         checks = [{"name":"複数フレーム", "state":"pass", "detail":persistence},

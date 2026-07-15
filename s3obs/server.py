@@ -23,6 +23,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path=urlparse(self.path).path
         if path=="/api/state": return self.send_json(observatory.state())
+        if path=="/api/alp/status": return self.send_json(observatory.alp_status())
+        if path=="/api/alp/live":
+            if observatory.mode != "alp": return self.send_json({"error":"ライブ画像は実機モードで利用できます"},503)
+            self.send_response(302); self.send_header("Location",observatory.alp.image_url); self.end_headers(); return
         if path=="/api/candidates":
             rows=store.all("SELECT * FROM candidates ORDER BY detected_at DESC")
             for r in rows: r["checks"]=json.loads(r["checks"])
