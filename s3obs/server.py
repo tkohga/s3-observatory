@@ -111,6 +111,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/api/alp/stop-capture":
             try: return self.send_json({"ok":True,"result":observatory.stop_capture()})
             except SafetyError as e: return self.send_json({"error":str(e)},409)
+            except Exception as e: return self.send_json({"error":f"撮影停止の確認に失敗しました: {e}"},502)
         if path=="/api/alp/import-last":
             try: return self.send_json(observatory.import_last_image(),201)
             except SafetyError as e: return self.send_json({"error":str(e)},409)

@@ -26,10 +26,10 @@ def fits16_rgb(width, height, values):
     pixels = b"".join(struct.pack(">h", value - 32768) for value in values)
     return header + pixels + b"\0" * ((2880 - len(pixels) % 2880) % 2880)
 
-def fits16_wcs(width, height, values, crpix1):
+def fits16_wcs(width, height, values, crpix1, crval1=100.0):
     header = b"".join((card("SIMPLE", "T"), card("BITPIX", 16), card("NAXIS", 2),
         card("NAXIS1", width), card("NAXIS2", height), card("CRPIX1", crpix1),
-        card("CRPIX2", height / 2), card("CRVAL1", 100.0), card("CRVAL2", -20.0),
+        card("CRPIX2", height / 2), card("CRVAL1", crval1), card("CRVAL2", -20.0),
         card("CD1_1", -0.001), card("CD1_2", 0.0), card("CD2_1", 0.0),
         card("CD2_2", -0.001), card("END")))
     header += b" " * ((2880 - len(header) % 2880) % 2880)
@@ -101,6 +101,15 @@ class ImagingTests(unittest.TestCase):
             self.assertFalse(result["review_eligible"])
             self.assertEqual(result["candidates"], 0)
             self.assertTrue(preview.read_bytes().startswith(b"\x89PNG"))
+
+    def test_rejects_non_overlapping_wcs_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            science, reference = Path(tmp) / "science.fit", Path(tmp) / "reference.fit"
+            values = [100] * 64
+            science.write_bytes(fits16_wcs(8, 8, values, 4, 100))
+            reference.write_bytes(fits16_wcs(8, 8, values, 4, 120))
+            with self.assertRaisesRegex(ValueError, "do not overlap"):
+                render_fits_difference(science, reference, Path(tmp) / "diff.png", 8, 8)
 
     def test_classifies_point_trail_noise_and_registration_dipole(self):
         image = [[0.0 for _ in range(30)] for _ in range(30)]

@@ -5,7 +5,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from .alp import AlpClient
+from .alp import AlpClient, AlpError
 from .catalog import Catalog
 from .imaging import (analyze_pair, associate_sources, inspect_fits,
                       associate_sky_residuals, render_fits_difference,
@@ -65,7 +65,15 @@ class Observatory:
 
     def stop_capture(self):
         if self.mode != "alp": raise SafetyError("実機モードでのみ停止できます")
-        result = self.alp.stop_capture()
+        try:
+            result = self.alp.stop_capture()
+        except AlpError as exc:
+            self._alp_checked_at = 0
+            status = self.alp_status()
+            if status.get("connected") and not status.get("telemetry", {}).get("is_stacking"):
+                result = {"stopped":True, "warning":str(exc)}
+            else:
+                raise SafetyError(str(exc)) from exc
         self._alp_checked_at = 0
         self.log("撮影停止", f"デバイス{self.alp.device}のスタックを停止")
         return result

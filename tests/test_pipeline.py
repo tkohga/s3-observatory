@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 from s3obs.db import Store
 from s3obs.catalog import Catalog
 from s3obs.pipeline import Observatory, SafetyError
+from s3obs.alp import AlpError
 
 class PipelineTests(unittest.TestCase):
     def setUp(self):
@@ -71,6 +72,15 @@ class PipelineTests(unittest.TestCase):
         self.obs.alp.stop_capture = MagicMock(return_value=True)
         self.assertTrue(self.obs.stop_capture())
         self.obs.alp.stop_capture.assert_called_once()
+
+    def test_stop_timeout_is_accepted_when_device_is_already_stopped(self):
+        self.obs.mode = "alp"
+        self.obs.alp.stop_capture = MagicMock(side_effect=AlpError("timed out"))
+        self.obs.alp.status = MagicMock(return_value={
+            "online":True, "connected":True, "device":2, "message":"connected",
+            "telemetry":{"is_stacking":False}})
+        result = self.obs.stop_capture()
+        self.assertTrue(result["stopped"])
 
     @patch("s3obs.pipeline.render_fits_preview")
     @patch("s3obs.pipeline.inspect_fits")

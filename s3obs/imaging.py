@@ -158,29 +158,64 @@ def render_fits_difference(science_path, reference_path, output_path,
     required = ("CRPIX1", "CRPIX2", "CRVAL1", "CRVAL2", "CD1_1", "CD1_2", "CD2_1", "CD2_2")
     if any(sh.get(key) is None or rh.get(key) is None for key in required):
         raise ValueError("both FITS images require linear WCS headers")
+    mean_dec = math.radians((sh["CRVAL2"] + rh["CRVAL2"]) / 2)
+    delta_ra = (sh["CRVAL1"] - rh["CRVAL1"] + 180) % 360 - 180
+    center_separation = math.hypot(
+        delta_ra * math.cos(mean_dec),
+        sh["CRVAL2"] - rh["CRVAL2"])
+    pixel_scale_x = math.hypot(sh["CD1_1"], sh["CD2_1"])
+    pixel_scale_y = math.hypot(sh["CD1_2"], sh["CD2_2"])
+    field_diagonal = math.hypot(science["info"]["width"] * pixel_scale_x,
+                                science["info"]["height"] * pixel_scale_y)
+    if center_separation > field_diagonal:
+        raise ValueError(
+            f"FITS fields do not overlap (center separation {center_separation:.2f} deg)")
     # Same-camera Seestar stacks have matching scale/rotation; CRPIX plus the
     # small CRVAL delta gives the display-grid translation.
     det = rh["CD1_1"] * rh["CD2_2"] - rh["CD1_2"] * rh["CD2_1"]
-    world_x = sh["CRVAL1"] - rh["CRVAL1"]
+    world_x = delta_ra
     world_y = sh["CRVAL2"] - rh["CRVAL2"]
     ref_dx = (rh["CD2_2"] * world_x - rh["CD1_2"] * world_y) / det
     ref_dy = (-rh["CD2_1"] * world_x + rh["CD1_1"] * world_y) / det
     full_dx = rh["CRPIX1"] + ref_dx - sh["CRPIX1"]
     full_dy = rh["CRPIX2"] + ref_dy - sh["CRPIX2"]
-    dx, dy = full_dx / science["scale"], -full_dy / science["scale"]
     width, height = science["width"], science["height"]
     science_planes = science["planes"] if len(science["planes"]) == 3 else science["planes"] * 3
     reference_planes = reference["planes"] if len(reference["planes"]) == 3 else reference["planes"] * 3
     channel_diffs, valid = [[] for _ in range(3)], []
     for y in range(height):
         for x in range(width):
-            rx, ry = round(x + dx), round(y + dy)
-            ok = 0 <= rx < width and 0 <= ry < height
+            science_x = x * science["scale"] + 1
+            science_y = (height - 1 - y) * science["scale"] + 1
+            science_dx = science_x - sh["CRPIX1"]
+            science_dy = science_y - sh["CRPIX2"]
+            local_world_x = (delta_ra + sh["CD1_1"] * science_dx +
+                             sh["CD1_2"] * science_dy)
+            local_world_y = (sh["CRVAL2"] - rh["CRVAL2"] +
+                             sh["CD2_1"] * science_dx + sh["CD2_2"] * science_dy)
+            reference_dx = (rh["CD2_2"] * local_world_x -
+                            rh["CD1_2"] * local_world_y) / det
+            reference_dy = (-rh["CD2_1"] * local_world_x +
+                            rh["CD1_1"] * local_world_y) / det
+            reference_x = reference_dx + rh["CRPIX1"]
+            reference_y = reference_dy + rh["CRPIX2"]
+            rx = (reference_x - 1) / reference["scale"]
+            ry = height - 1 - (reference_y - 1) / reference["scale"]
+            x0, y0 = math.floor(rx), math.floor(ry)
+            x1, y1 = x0 + 1, y0 + 1
+            ok = 0 <= x0 and x1 < width and 0 <= y0 and y1 < height
             valid.append(ok)
             for channel in range(3):
-                channel_diffs[channel].append(
-                    science_planes[channel][y * width + x] -
-                    reference_planes[channel][ry * width + rx] if ok else 0)
+                if ok:
+                    fx, fy = rx - x0, ry - y0
+                    plane = reference_planes[channel]
+                    top = plane[y0 * width + x0] * (1 - fx) + plane[y0 * width + x1] * fx
+                    bottom = plane[y1 * width + x0] * (1 - fx) + plane[y1 * width + x1] * fx
+                    reference_value = top * (1 - fy) + bottom * fy
+                    value = science_planes[channel][y * width + x] - reference_value
+                else:
+                    value = 0
+                channel_diffs[channel].append(value)
     # Remove per-channel sky offsets, then use a symmetric robust stretch.
     centered = []
     for plane in channel_diffs:
@@ -195,10 +230,6 @@ def render_fits_difference(science_path, reference_path, output_path,
     _write_rgb_png(output_path, width, height, (red, green, blue))
     rows = [luminance[y * width:(y + 1) * width] for y in range(height)]
     components = classify_residuals(rows, sigma=8)
-    summary = {}
-    for component in components:
-        kind = component["classification"]
-        summary[kind] = summary.get(kind, 0) + 1
     point_sources = [item for item in components
                      if item["classification"] == "point_source"]
     for source in point_sources:
@@ -209,11 +240,41 @@ def render_fits_difference(science_path, reference_path, output_path,
                              sh["CD1_2"] * delta_y, 7)
         source["dec"] = round(sh["CRVAL2"] + sh["CD2_1"] * delta_x +
                               sh["CD2_2"] * delta_y, 7)
+    reference_luminance = [sum(plane[index] for plane in reference_planes) / 3
+                           for index in range(width * height)]
+    reference_rows = [reference_luminance[y * width:(y + 1) * width]
+                      for y in range(height)]
+    reference_sources = detect_sources(reference_rows, sigma=6, max_sources=500)
+    for source in reference_sources:
+        full_x = source["x"] * reference["scale"] + 1
+        full_y = (height - 1 - source["y"]) * reference["scale"] + 1
+        px, py = full_x - rh["CRPIX1"], full_y - rh["CRPIX2"]
+        source["ra"] = rh["CRVAL1"] + rh["CD1_1"] * px + rh["CD1_2"] * py
+        source["dec"] = rh["CRVAL2"] + rh["CD2_1"] * px + rh["CD2_2"] * py
+    unmatched = []
+    for source in point_sources:
+        distances = []
+        for known in reference_sources:
+            dec = math.radians((source["dec"] + known["dec"]) / 2)
+            dra = ((source["ra"] - known["ra"] + 180) % 360 - 180) * math.cos(dec)
+            distances.append(math.hypot(dra, source["dec"] - known["dec"]) * 3600)
+        nearest = min(distances, default=float("inf"))
+        source["reference_distance_arcsec"] = round(nearest, 2)
+        if nearest <= 15:
+            source["classification"] = "reference_source_residual"
+        else:
+            unmatched.append(source)
+    summary = {}
+    for component in components:
+        kind = component["classification"]
+        summary[kind] = summary.get(kind, 0) + 1
+    point_sources = unmatched
     stack_count = int(sh.get("STACKCNT", 1))
     review_eligible = stack_count >= 3
     candidates = point_sources if review_eligible else []
     return {"path":str(output_path), "width":width, "height":height,
             "offset_x":round(full_dx, 3), "offset_y":round(full_dy, 3),
+            "center_separation_deg":round(center_separation, 5),
             "valid_fraction":round(sum(valid) / len(valid), 4),
             "residual_noise":round(frame_quality(rows)["noise"], 3),
             "stack_count":stack_count, "review_eligible":review_eligible,
