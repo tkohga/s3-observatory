@@ -58,7 +58,7 @@ class Observatory:
         result = self.alp.capture(self.plan["exposure"], self.plan["frames"])
         self._alp_checked_at = 0
         self.log("現在位置で撮影開始", f"デバイス{self.alp.device}でスタックを開始", "success")
-        return result
+        return {"requested": True, "alp_result": result}
 
     def stop_capture(self):
         if self.mode != "alp": raise SafetyError("実機モードでのみ停止できます")

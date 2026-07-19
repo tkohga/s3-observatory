@@ -59,7 +59,7 @@ class PipelineTests(unittest.TestCase):
             "message": "Seestar接続済み", "telemetry": {},
         })
         self.obs.alp.capture = MagicMock(return_value=True)
-        self.assertTrue(self.obs.capture_current())
+        self.assertEqual(self.obs.capture_current()["requested"], True)
         self.obs.alp.capture.assert_called_once_with(
             self.obs.plan["exposure"], self.obs.plan["frames"])
         self.assertTrue(self.store.all(

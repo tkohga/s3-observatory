@@ -7,13 +7,14 @@ function updateAlp(s){
  status.textContent=`${alp.message}${alp.connected?` / DEVICE ${alp.device}`:''}`;
  status.className=`connection ${alp.connected?'connected':alp.online?'waiting':'demo'}`;
  $('#scope-state').textContent=alp.message;
- $('#capture-current').disabled=!alp.connected;
- $('#stop-capture').disabled=!alp.connected;
+ $('#capture-current').disabled=!alp.connected||t.is_stacking;
+ $('#stop-capture').disabled=!alp.connected||!t.is_stacking;
+ const solved=t.solved_ra_hours!=null&&t.solved_dec_deg!=null?`${Number(t.solved_ra_hours).toFixed(4)}h / ${Number(t.solved_dec_deg).toFixed(4)}°`:'—';
  $('#alp-telemetry').innerHTML=[
   ['対象',t.target||'—'],['追尾',t.tracking===true?'ON':t.tracking===false?'OFF':'—'],
-  ['スタック',t.stack_state||'idle'],['採用',`${t.stacked_frames||0}枚`],
+  ['スタック',t.is_stacking?'撮影中':t.stack_state||'idle'],['採用',`${t.stacked_frames||0}枚`],
   ['除外',`${t.dropped_frames||0}枚`],['露出',t.exposure_seconds?`${t.exposure_seconds}秒`:'—'],
-  ['最終画像',t.last_image||'—']
+  ['実座標',solved],['最終画像',t.last_image||'—'],['状態',t.error||'正常']
  ].map(([k,v])=>`<span><small>${k}</small><b>${v}</b></span>`).join('');
  if(s.mode==='alp'&&alp.online){if(!live.src)live.src='/api/alp/live';live.hidden=false;placeholder.hidden=true}
  else{live.removeAttribute('src');live.hidden=true;placeholder.hidden=false}

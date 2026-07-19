@@ -91,7 +91,10 @@ class AlpClient:
         return self.action("start_stack", {"restart": True})
 
     def stop_capture(self):
-        return self.action("stop_stack")
+        return self.action(
+            "method_sync",
+            {"method": "iscope_stop_view", "params": {"stage": "Stack"}},
+        )
 
     def event_state(self):
         value = self.action("get_event_state")
@@ -105,21 +108,32 @@ class AlpClient:
         exposure = events.get("Exposure", {})
         view = events.get("View", {})
         plate_solve = events.get("PlateSolve", {})
+        scheduler = events.get("scheduler", {})
+        save_image = events.get("SaveImage", {})
         output = stack.get("output_file", {})
         files = output.get("files", []) if isinstance(output, dict) else []
-        latest = files[0].get("name") if files else stack.get("jpg_name")
+        latest = files[0].get("name") if files else (
+            save_image.get("filename") or stack.get("jpg_name"))
         output_path = output.get("path", "") if isinstance(output, dict) else ""
         inferred_target = output_path.rstrip("/").rsplit("/", 1)[-1] if output_path else None
+        solved = plate_solve.get("result", {}).get("ra_dec") or plate_solve.get("ra_dec") or [None, None]
+        exposure_seconds = (
+            (exposure.get("exp_ms") or 0) / 1000
+            if exposure.get("exp_ms") is not None
+            else (exposure.get("exp_us") or 0) / 1_000_000
+        )
         return {
             "target": view.get("target_name") or inferred_target,
             "tracking": events.get("ScopeTrack", {}).get("tracking"),
             "stack_state": stack.get("state", "idle"),
+            "is_stacking": bool(scheduler.get("is_stacking")) and stack.get("state") != "cancel",
             "stacked_frames": stack.get("stacked_frame", 0),
             "dropped_frames": stack.get("dropped_frame", 0),
-            "exposure_seconds": (exposure.get("exp_ms") or 0) / 1000,
+            "exposure_seconds": exposure_seconds,
             "last_image": latest,
-            "solved_ra_hours": (plate_solve.get("ra_dec") or [None, None])[0],
-            "solved_dec_deg": (plate_solve.get("ra_dec") or [None, None])[1],
+            "solved_ra_hours": solved[0],
+            "solved_dec_deg": solved[1],
+            "error": stack.get("error") if stack.get("error") not in (None, "no error") else None,
         }
 
     def status(self):

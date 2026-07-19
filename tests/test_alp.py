@@ -66,12 +66,29 @@ class AlpClientTests(unittest.TestCase):
                          "http://127.0.0.1:7556/2/vid")
 
     @patch("s3obs.alp.urlopen")
-    def test_stop_capture_uses_stop_stack_action(self, opened):
+    def test_stop_capture_uses_sync_stop_view_action(self, opened):
         opened.return_value = Response({"Value": True, "ErrorNumber": 0})
         client = AlpClient(base="http://alp:5555", device=2)
         client.stop_capture()
         form = parse_qs(opened.call_args.args[0].data.decode())
-        self.assertEqual(form["Action"], ["stop_stack"])
+        self.assertEqual(form["Action"], ["method_sync"])
+        self.assertEqual(json.loads(form["Parameters"][0]), {
+            "method": "iscope_stop_view", "params": {"stage": "Stack"}})
+
+    def test_summarizes_new_alp_event_shape(self):
+        summary = AlpClient.summarize_events({
+            "scheduler": {"is_stacking": True},
+            "Stack": {"state": "frame_complete", "stacked_frame": 1,
+                      "dropped_frame": 2, "error": "star trails"},
+            "Exposure": {"exp_us": 60000000},
+            "PlateSolve": {"result": {"ra_dec": [21.5, -18.5]}},
+            "SaveImage": {"filename": "Stacked_1.fit"},
+        })
+        self.assertTrue(summary["is_stacking"])
+        self.assertEqual(summary["exposure_seconds"], 60)
+        self.assertEqual(summary["solved_dec_deg"], -18.5)
+        self.assertEqual(summary["last_image"], "Stacked_1.fit")
+        self.assertEqual(summary["error"], "star trails")
 
     @patch("s3obs.alp.urlopen")
     def test_device_error_is_raised(self, opened):
