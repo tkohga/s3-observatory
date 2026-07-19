@@ -101,6 +101,16 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "3枚以上"):
             self.obs.set_reference(short_id)
 
+    @patch("s3obs.pipeline.render_fits_difference")
+    def test_compares_capture_with_registered_target_reference(self, render):
+        reference_id = self.add_capture(53)
+        science_id = self.add_capture(4)
+        self.obs.set_reference(reference_id)
+        render.return_value = {"candidates":0}
+        result = self.obs.compare_with_reference(science_id)
+        self.assertEqual(result["science_capture_id"],science_id)
+        self.assertEqual(result["reference_capture_id"],reference_id)
+
     def test_promotes_only_persistent_unknown_track_once(self):
         reference_id = self.add_capture(53)
         track = {"reference_capture_id":reference_id, "persistent":True,

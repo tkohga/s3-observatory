@@ -29,9 +29,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(302); self.send_header("Location",observatory.alp.image_url); self.end_headers(); return
         if path=="/api/captures":
             rows=store.all("""SELECT captures.*,
-                CASE WHEN capture_references.capture_id IS NULL THEN 0 ELSE 1 END is_reference
-                FROM captures LEFT JOIN capture_references
-                ON capture_references.capture_id=captures.id
+                target_reference.capture_id reference_capture_id,
+                CASE WHEN target_reference.capture_id=captures.id THEN 1 ELSE 0 END is_reference
+                FROM captures LEFT JOIN capture_references target_reference
+                ON target_reference.target=captures.target
                 ORDER BY captures.id DESC LIMIT 20""")
             for row in rows:
                 row["header"]=json.loads(row["header"])
@@ -139,6 +140,12 @@ class Handler(BaseHTTPRequestHandler):
             try: return self.send_json(observatory.promote_track(
                 value.get("reference_id"),value.get("ra"),value.get("dec")),201)
             except ValueError as e: return self.send_json({"error":str(e)},400)
+        if path.startswith("/api/captures/") and path.endswith("/compare-reference"):
+            try: capture_id=int(path.split("/")[3])
+            except (ValueError,IndexError): return self.send_json({"error":"画像IDが不正です"},400)
+            try: return self.send_json(observatory.compare_with_reference(capture_id),201)
+            except ValueError as e: return self.send_json({"error":str(e)},400)
+            except Exception as e: return self.send_json({"error":f"差分生成に失敗しました: {e}"},502)
         if path.startswith("/api/candidates/") and path.endswith("/review"):
             cid=path.split("/")[3]
             try: observatory.review(cid,self.body().get("action")); return self.send_json({"ok":True})

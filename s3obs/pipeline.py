@@ -155,6 +155,21 @@ class Observatory:
         return self.store.all("SELECT * FROM capture_references WHERE target=?",
                               (target,))[0]
 
+    def compare_with_reference(self, science_id):
+        try: science_id = int(science_id)
+        except (TypeError, ValueError) as exc: raise ValueError("画像IDが不正です") from exc
+        captures = self.store.all("SELECT target FROM captures WHERE id=?", (science_id,))
+        if not captures: raise ValueError("比較する撮影画像が見つかりません")
+        references = self.store.all(
+            "SELECT capture_id FROM capture_references WHERE target=?",
+            (captures[0]["target"],))
+        if not references:
+            raise ValueError(f"{captures[0]['target']}の正式参照画像が未設定です")
+        reference_id = references[0]["capture_id"]
+        if science_id == reference_id:
+            raise ValueError("正式参照画像自身は差分比較できません")
+        return self.compare_captures(science_id, reference_id)
+
     def residual_tracks(self):
         comparisons = self.store.all(
             "SELECT science_capture_id,reference_capture_id,metrics FROM comparisons ORDER BY id")
