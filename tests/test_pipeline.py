@@ -2,7 +2,7 @@ import os
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from s3obs.db import Store
 from s3obs.catalog import Catalog
 from s3obs.pipeline import Observatory, SafetyError
@@ -50,6 +50,26 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(len(candidates), 1)
         self.assertEqual(candidates[0]["status"], "review")
         self.assertEqual(candidates[0]["target"], "M101")
+
+    def test_capture_current_requires_real_connected_device(self):
+        with self.assertRaises(SafetyError): self.obs.capture_current()
+        self.obs.mode = "alp"
+        self.obs.alp.status = MagicMock(return_value={
+            "online": True, "connected": True, "device": 2,
+            "message": "Seestar接続済み", "telemetry": {},
+        })
+        self.obs.alp.capture = MagicMock(return_value=True)
+        self.assertTrue(self.obs.capture_current())
+        self.obs.alp.capture.assert_called_once_with(
+            self.obs.plan["exposure"], self.obs.plan["frames"])
+        self.assertTrue(self.store.all(
+            "SELECT id FROM events WHERE title='現在位置で撮影開始'"))
+
+    def test_stop_capture_uses_alp_without_goto(self):
+        self.obs.mode = "alp"
+        self.obs.alp.stop_capture = MagicMock(return_value=True)
+        self.assertTrue(self.obs.stop_capture())
+        self.obs.alp.stop_capture.assert_called_once()
 
     @patch("s3obs.pipeline.time.sleep", return_value=None)
     def test_demo_sequence_reaches_review_queue(self, _sleep):

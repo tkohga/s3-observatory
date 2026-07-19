@@ -1,9 +1,26 @@
 const $=s=>document.querySelector(s);let lastCandidateCount=0;
 setInterval(()=>{$('#clock').textContent=new Date().toISOString().slice(11,19)},1000);
 async function api(path,options){const r=await fetch(path,options);const j=await r.json();if(!r.ok)throw Error(j.error||'Request failed');return j}
+function updateAlp(s){
+ const alp=s.alp||{online:false,connected:false,message:'状態不明',telemetry:{}},t=alp.telemetry||{};
+ const status=$('#alp-status'),live=$('#live-image'),placeholder=$('#live-placeholder');
+ status.textContent=`${alp.message}${alp.connected?` / DEVICE ${alp.device}`:''}`;
+ status.className=`connection ${alp.connected?'connected':alp.online?'waiting':'demo'}`;
+ $('#scope-state').textContent=alp.message;
+ $('#capture-current').disabled=!alp.connected;
+ $('#stop-capture').disabled=!alp.connected;
+ $('#alp-telemetry').innerHTML=[
+  ['対象',t.target||'—'],['追尾',t.tracking===true?'ON':t.tracking===false?'OFF':'—'],
+  ['スタック',t.stack_state||'idle'],['採用',`${t.stacked_frames||0}枚`],
+  ['除外',`${t.dropped_frames||0}枚`],['露出',t.exposure_seconds?`${t.exposure_seconds}秒`:'—'],
+  ['最終画像',t.last_image||'—']
+ ].map(([k,v])=>`<span><small>${k}</small><b>${v}</b></span>`).join('');
+ if(s.mode==='alp'&&alp.online){if(!live.src)live.src='/api/alp/live';live.hidden=false;placeholder.hidden=true}
+ else{live.removeAttribute('src');live.hidden=true;placeholder.hidden=false}
+}
 async function refresh(){
  const [s,cs,es,ms,ks]=await Promise.all([api('/api/state'),api('/api/candidates'),api('/api/events'),api('/api/missions'),api('/api/catalog')]);
- $('#stage').textContent=s.stage; const alp=s.alp||{online:false,connected:false,message:'状態不明'};const alpStatus=$('#alp-status'),live=$('#live-image'),placeholder=$('#live-placeholder');alpStatus.textContent=alp.message;alpStatus.className=`connection ${alp.connected?'connected':alp.online?'waiting':'demo'}`;if(s.mode==='alp'&&alp.online){if(!live.src)live.src='/api/alp/live';live.hidden=false;placeholder.hidden=true}else{live.removeAttribute('src');live.hidden=true;placeholder.hidden=false}$('#progress').textContent=s.progress+'%';$('#bar').style.width=s.progress+'%';$('#run').disabled=s.running;$('#run').textContent=s.running?'観測シーケンス実行中…':'観測を開始 →';$('#mode').textContent=s.mode.toUpperCase();$('#found').textContent=cs.length;$('#review').textContent=s.counts.review||0;$('#observed').textContent=es.some(e=>e.title==='自動撮影')?1:0;
+ $('#stage').textContent=s.stage;updateAlp(s);$('#progress').textContent=s.progress+'%';$('#bar').style.width=s.progress+'%';$('#run').disabled=s.running;$('#run').textContent=s.running?'観測シーケンス実行中…':'観測を開始 →';$('#mode').textContent=s.mode.toUpperCase();$('#found').textContent=cs.length;$('#review').textContent=s.counts.review||0;$('#observed').textContent=es.some(e=>e.title==='自動撮影'||e.title==='現在位置で撮影開始')?1:0;
  $('#events').innerHTML=es.slice(0,5).map(e=>`<div class="event"><time>${e.at.slice(11,19)}</time><div><b>${e.title}</b><small>${e.detail}</small></div></div>`).join('');
  $('#safety').innerHTML=s.safety.checks.map(c=>`<span class="${c.safe?'safe':'unsafe'}">${c.safe?'✓':'!'} ${c.name} ${c.detail}</span>`).join('');
  $('#last-mission').textContent=ms.length?`前回: ${ms[0].target} / ${ms[0].status}`:'観測履歴なし';
@@ -12,6 +29,8 @@ async function refresh(){
  lastCandidateCount=cs.length;
 }
 $('#run').onclick=async()=>{try{const plan={target:$('#target').value,ra:$('#ra').value,dec:$('#dec').value,exposure:$('#exposure').value,frames:$('#frames').value};await api('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(plan)});refresh()}catch(e){alert(e.message)}};
+$('#capture-current').onclick=async()=>{try{await api('/api/alp/capture-current',{method:'POST'});refresh()}catch(e){alert(e.message)}};
+$('#stop-capture').onclick=async()=>{try{await api('/api/alp/stop-capture',{method:'POST'});refresh()}catch(e){alert(e.message)}};
 $('#add-catalog').onclick=async()=>{try{const value={name:$('#cat-name').value,kind:$('#cat-kind').value,ra:$('#cat-ra').value,dec:$('#cat-dec').value,match_radius_arcsec:$('#cat-radius').value};await api('/api/catalog',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});$('#cat-name').value='';refresh()}catch(e){alert(e.message)}};
 async function syncCatalog(source){try{const value={source,ra:$('#ra').value,dec:$('#dec').value,radius_arcmin:15};const result=await api('/api/catalog/sync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});alert(`${source.toUpperCase()}から${result.imported}件を同期しました`);refresh()}catch(e){alert(e.message)}}
 async function review(id,action){await api(`/api/candidates/${id}/review`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})});refresh()}

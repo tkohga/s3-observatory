@@ -57,6 +57,12 @@ class Handler(BaseHTTPRequestHandler):
             try: return self.send_json(CatalogSync(store).run(value.get("source"),value.get("ra"),value.get("dec"),value.get("radius_arcmin",15)),201)
             except ValueError as e: return self.send_json({"error":str(e)},400)
             except Exception as e: return self.send_json({"error":f"外部カタログ同期に失敗しました: {e}"},502)
+        if path=="/api/alp/capture-current":
+            try: return self.send_json({"ok":True,"result":observatory.capture_current()},202)
+            except SafetyError as e: return self.send_json({"error":str(e)},409)
+        if path=="/api/alp/stop-capture":
+            try: return self.send_json({"ok":True,"result":observatory.stop_capture()})
+            except SafetyError as e: return self.send_json({"error":str(e)},409)
         if path.startswith("/api/candidates/") and path.endswith("/review"):
             cid=path.split("/")[3]
             try: observatory.review(cid,self.body().get("action")); return self.send_json({"ok":True})

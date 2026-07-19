@@ -24,4 +24,15 @@
 #live-placeholder span { font-size:38px; color:var(--lime); }
 #live-placeholder b { color:var(--ink); }
 #live-placeholder small { font-size:9px; }
-@media(max-width:900px) { .hero { height:auto; } .plan,.catalog-form { grid-template-columns:1fr 1fr; } }
+.alp-telemetry { display:grid; grid-template-columns:repeat(6,1fr); gap:6px; margin-top:10px; }
+.alp-telemetry span { min-width:0; padding:7px; border:1px solid var(--line); border-radius:3px; background:#080c0f; }
+.alp-telemetry span:last-child { grid-column:span 2; }
+.alp-telemetry small,.alp-telemetry b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.alp-telemetry small { color:var(--muted); font-size:8px; }
+.alp-telemetry b { margin-top:3px; color:var(--ink); font-size:10px; }
+.capture-controls { display:flex; align-items:center; gap:7px; margin-top:10px; }
+.capture-controls button { padding:8px 10px; border:1px solid var(--line); border-radius:3px; background:#151c21; color:var(--ink); cursor:pointer; }
+.capture-controls button:first-child { background:var(--lime); color:#080c0f; font-weight:700; }
+.capture-controls button:disabled { opacity:.35; cursor:not-allowed; }
+.capture-controls small { margin-left:auto; color:var(--muted); font-size:8px; }
+@media(max-width:900px) { .hero { height:auto; } .plan,.catalog-form { grid-template-columns:1fr 1fr; } .alp-telemetry { grid-template-columns:repeat(2,1fr); } .capture-controls { flex-wrap:wrap; } .capture-controls small { width:100%; } }

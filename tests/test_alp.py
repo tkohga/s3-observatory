@@ -46,6 +46,34 @@ class AlpClientTests(unittest.TestCase):
         self.assertEqual(json.loads(form["Parameters"][0]), {"restart": True})
 
     @patch("s3obs.alp.urlopen")
+    def test_auto_discovers_connected_device_and_telemetry(self, opened):
+        opened.side_effect = [
+            Response({"Value": False, "ErrorNumber": 0}),
+            Response({"Value": True, "ErrorNumber": 0}),
+            Response({"Value": {"result": {
+                "View": {"target_name": "10P"},
+                "Stack": {"state": "working", "stacked_frame": 4, "dropped_frame": 1},
+                "Exposure": {"exp_ms": 60000},
+            }}, "ErrorNumber": 0}),
+        ]
+        status = AlpClient(base="http://alp:5555").status()
+        self.assertTrue(status["connected"])
+        self.assertEqual(status["device"], 2)
+        self.assertEqual(status["telemetry"]["target"], "10P")
+        self.assertEqual(status["telemetry"]["exposure_seconds"], 60)
+        self.assertEqual(status["telemetry"]["stacked_frames"], 4)
+        self.assertEqual(AlpClient(base="http://alp:5555", device=2).image_url,
+                         "http://127.0.0.1:7556/2/vid")
+
+    @patch("s3obs.alp.urlopen")
+    def test_stop_capture_uses_stop_stack_action(self, opened):
+        opened.return_value = Response({"Value": True, "ErrorNumber": 0})
+        client = AlpClient(base="http://alp:5555", device=2)
+        client.stop_capture()
+        form = parse_qs(opened.call_args.args[0].data.decode())
+        self.assertEqual(form["Action"], ["stop_stack"])
+
+    @patch("s3obs.alp.urlopen")
     def test_device_error_is_raised(self, opened):
         opened.return_value = Response({"Value": None, "ErrorNumber": 7, "ErrorMessage": "offline"})
         with self.assertRaisesRegex(AlpError, "offline"):

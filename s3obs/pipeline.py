@@ -45,11 +45,27 @@ class Observatory:
     def alp_status(self):
         if self.mode != "alp":
             return {"online": False, "connected": False, "device": self.alp.device,
-                    "message": "デモモード（実機へ命令しません）"}
+                    "message": "デモモード（実機へ命令しません）", "telemetry": {}}
         now = time.monotonic()
         if self._alp_status is None or now - self._alp_checked_at >= 5:
             self._alp_status, self._alp_checked_at = self.alp.status(), now
         return self._alp_status
+
+    def capture_current(self):
+        if self.mode != "alp": raise SafetyError("実機モードでのみ撮影できます")
+        status = self.alp_status()
+        if not status["connected"]: raise SafetyError("Seestarが接続されていません")
+        result = self.alp.capture(self.plan["exposure"], self.plan["frames"])
+        self._alp_checked_at = 0
+        self.log("現在位置で撮影開始", f"デバイス{self.alp.device}でスタックを開始", "success")
+        return result
+
+    def stop_capture(self):
+        if self.mode != "alp": raise SafetyError("実機モードでのみ停止できます")
+        result = self.alp.stop_capture()
+        self._alp_checked_at = 0
+        self.log("撮影停止", f"デバイス{self.alp.device}のスタックを停止")
+        return result
 
     @staticmethod
     def validate_plan(value):

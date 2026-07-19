@@ -15,10 +15,11 @@ class AlpClient:
 
     def __init__(self, base=None, device=None, image_url=None, timeout=5):
         self.base = (base or os.getenv("SEESTAR_ALP_URL", "http://127.0.0.1:5555")).rstrip("/")
-        self.device = int(device if device is not None else os.getenv("SEESTAR_ALP_DEVICE", "1"))
-        self.image_url = image_url or os.getenv(
-            "SEESTAR_ALP_IMAGE_URL", f"http://127.0.0.1:7556/{self.device}/vid"
-        )
+        configured = device if device is not None else os.getenv("SEESTAR_ALP_DEVICE", "auto")
+        self.auto_device = str(configured).lower() == "auto"
+        self.device = 1 if self.auto_device else int(configured)
+        self._image_url = image_url or os.getenv("SEESTAR_ALP_IMAGE_URL")
+        self.image_base = os.getenv("SEESTAR_ALP_IMAGE_BASE", "http://127.0.0.1:7556").rstrip("/")
         self.timeout = timeout
         self._transaction = 0
         self._lock = threading.Lock()
@@ -26,6 +27,10 @@ class AlpClient:
     @property
     def action_url(self):
         return f"{self.base}/api/v1/telescope/{self.device}/action"
+
+    @property
+    def image_url(self):
+        return self._image_url or f"{self.image_base}/{self.device}/vid"
 
     def _next_transaction(self):
         with self._lock:
@@ -39,10 +44,11 @@ class AlpClient:
         except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as exc:
             raise AlpError(f"Seestar ALPへ接続できません: {exc}") from exc
 
-    def connected(self):
+    def connected(self, device=None):
+        device = self.device if device is None else int(device)
         query = urlencode({"ClientID": 1, "ClientTransactionID": self._next_transaction()})
         request = Request(
-            f"{self.base}/api/v1/telescope/{self.device}/connected?{query}",
+            f"{self.base}/api/v1/telescope/{device}/connected?{query}",
             method="GET",
         )
         envelope = self._request_json(request)
@@ -84,14 +90,56 @@ class AlpClient:
         # exposure/frames as mission metadata until per-frame control is available.
         return self.action("start_stack", {"restart": True})
 
+    def stop_capture(self):
+        return self.action("stop_stack")
+
+    def event_state(self):
+        value = self.action("get_event_state")
+        if isinstance(value, dict):
+            return value.get("result", value)
+        return {}
+
+    @staticmethod
+    def summarize_events(events):
+        stack = events.get("Stack", {})
+        exposure = events.get("Exposure", {})
+        view = events.get("View", {})
+        plate_solve = events.get("PlateSolve", {})
+        output = stack.get("output_file", {})
+        files = output.get("files", []) if isinstance(output, dict) else []
+        latest = files[0].get("name") if files else stack.get("jpg_name")
+        output_path = output.get("path", "") if isinstance(output, dict) else ""
+        inferred_target = output_path.rstrip("/").rsplit("/", 1)[-1] if output_path else None
+        return {
+            "target": view.get("target_name") or inferred_target,
+            "tracking": events.get("ScopeTrack", {}).get("tracking"),
+            "stack_state": stack.get("state", "idle"),
+            "stacked_frames": stack.get("stacked_frame", 0),
+            "dropped_frames": stack.get("dropped_frame", 0),
+            "exposure_seconds": (exposure.get("exp_ms") or 0) / 1000,
+            "last_image": latest,
+            "solved_ra_hours": (plate_solve.get("ra_dec") or [None, None])[0],
+            "solved_dec_deg": (plate_solve.get("ra_dec") or [None, None])[1],
+        }
+
     def status(self):
         try:
-            connected = self.connected()
+            connected = False
+            candidates = range(1, 5) if self.auto_device else (self.device,)
+            for candidate in candidates:
+                try:
+                    if self.connected(candidate):
+                        self.device, connected = candidate, True
+                        break
+                except AlpError:
+                    continue
+            telemetry = self.summarize_events(self.event_state()) if connected else {}
             return {
                 "online": True,
                 "connected": connected,
                 "device": self.device,
                 "message": "Seestar接続済み" if connected else "ALP稼働中・Seestar未接続",
+                "telemetry": telemetry,
             }
         except AlpError as exc:
             return {
@@ -99,4 +147,5 @@ class AlpClient:
                 "connected": False,
                 "device": self.device,
                 "message": str(exc),
+                "telemetry": {},
             }
