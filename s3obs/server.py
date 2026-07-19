@@ -28,7 +28,11 @@ class Handler(BaseHTTPRequestHandler):
             if observatory.mode != "alp": return self.send_json({"error":"ライブ画像は実機モードで利用できます"},503)
             self.send_response(302); self.send_header("Location",observatory.alp.image_url); self.end_headers(); return
         if path=="/api/captures":
-            rows=store.all("SELECT * FROM captures ORDER BY id DESC LIMIT 20")
+            rows=store.all("""SELECT captures.*,
+                CASE WHEN capture_references.capture_id IS NULL THEN 0 ELSE 1 END is_reference
+                FROM captures LEFT JOIN capture_references
+                ON capture_references.capture_id=captures.id
+                ORDER BY captures.id DESC LIMIT 20""")
             for row in rows:
                 row["header"]=json.loads(row["header"])
                 row["preview_url"]=f"/api/captures/{row['id']}/preview"
@@ -46,6 +50,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(rows)
         if path=="/api/residual-tracks":
             return self.send_json(observatory.residual_tracks())
+        if path=="/api/references":
+            return self.send_json(store.all("""SELECT capture_references.*,captures.target,
+                captures.preview_path FROM capture_references JOIN captures
+                ON captures.id=capture_references.capture_id ORDER BY created_at DESC"""))
         if path.startswith("/api/comparisons/") and path.endswith("/preview"):
             try: comparison_id=int(path.split("/")[3])
             except (ValueError,IndexError): return self.send_error(404)
@@ -122,9 +130,23 @@ class Handler(BaseHTTPRequestHandler):
                 value.get("science_id"), value.get("reference_id")),201)
             except ValueError as e: return self.send_json({"error":str(e)},400)
             except Exception as e: return self.send_json({"error":f"差分生成に失敗しました: {e}"},502)
+        if path=="/api/references":
+            try: return self.send_json(
+                observatory.set_reference(self.body().get("capture_id")),201)
+            except ValueError as e: return self.send_json({"error":str(e)},400)
+        if path=="/api/residual-tracks/promote":
+            value=self.body()
+            try: return self.send_json(observatory.promote_track(
+                value.get("reference_id"),value.get("ra"),value.get("dec")),201)
+            except ValueError as e: return self.send_json({"error":str(e)},400)
         if path.startswith("/api/candidates/") and path.endswith("/review"):
             cid=path.split("/")[3]
             try: observatory.review(cid,self.body().get("action")); return self.send_json({"ok":True})
+            except (ValueError,KeyError) as e: return self.send_json({"error":str(e)},400)
+        if path.startswith("/api/candidates/") and path.endswith("/photometry"):
+            cid=path.split("/")[3]
+            try: return self.send_json(observatory.record_photometry(
+                cid,self.body().get("magnitude")))
             except (ValueError,KeyError) as e: return self.send_json({"error":str(e)},400)
         self.send_error(404)
 

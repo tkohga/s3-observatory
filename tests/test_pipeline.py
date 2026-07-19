@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import time
@@ -13,6 +14,15 @@ class PipelineTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.store=Store(self.tmp.name+"/test.db"); self.obs=Observatory(self.store)
     def tearDown(self): self.tmp.cleanup()
+    def add_capture(self, stack_count=4, target="10P"):
+        return self.store.execute("""INSERT INTO captures
+            (device,target,remote_path,local_path,preview_path,bytes,width,height,
+             channels,bitpix,captured_at,header) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (2,target,f"MyWorks/{target}/{stack_count}.fit",
+             f"data/captures/{stack_count}.fit",f"data/captures/{stack_count}.png",
+             100,2160,3840,3,16,"now",
+             json.dumps({"OBJECT":target,"STACKCNT":stack_count,
+                         "_analysis":{"usable":True}})))
     def test_report_requires_human_approval(self):
         self.obs._seed_candidate("M101",210.8,54.3); c=self.store.all("SELECT id FROM candidates")[0]
         with self.assertRaises(PermissionError): self.obs.report(c["id"])
@@ -81,6 +91,53 @@ class PipelineTests(unittest.TestCase):
             "telemetry":{"is_stacking":False}})
         result = self.obs.stop_capture()
         self.assertTrue(result["stopped"])
+
+    def test_sets_only_usable_stacked_capture_as_reference(self):
+        reference_id = self.add_capture(53)
+        result = self.obs.set_reference(reference_id)
+        self.assertEqual(result["capture_id"], reference_id)
+        self.assertEqual(result["target"], "10P")
+        short_id = self.add_capture(1, "short")
+        with self.assertRaisesRegex(ValueError, "3枚以上"):
+            self.obs.set_reference(short_id)
+
+    def test_promotes_only_persistent_unknown_track_once(self):
+        reference_id = self.add_capture(53)
+        track = {"reference_capture_id":reference_id, "persistent":True,
+                 "ra":123.4, "dec":-20.5, "observations":2, "max_snr":12,
+                 "capture_ids":[2,3], "detections":[]}
+        self.obs.residual_tracks = MagicMock(return_value=[track])
+        first = self.obs.promote_track(reference_id, 123.4, -20.5)
+        again = self.obs.promote_track(reference_id, 123.4, -20.5)
+        self.assertEqual(first["id"], again["id"])
+        self.assertEqual(first["magnitude"], 0)
+        self.assertEqual(first["status"], "review")
+
+    def test_known_object_blocks_track_promotion(self):
+        reference_id = self.add_capture(53)
+        track = {"reference_capture_id":reference_id, "persistent":True,
+                 "ra":123.4, "dec":-20.5, "observations":2, "max_snr":12,
+                 "capture_ids":[2,3], "detections":[]}
+        self.obs.residual_tracks = MagicMock(return_value=[track])
+        Catalog(self.store).add({"name":"Known","kind":"variable_star",
+                                 "ra":123.4,"dec":-20.5,
+                                 "match_radius_arcsec":10})
+        with self.assertRaisesRegex(ValueError, "既知天体"):
+            self.obs.promote_track(reference_id, 123.4, -20.5)
+
+    def test_promoted_track_requires_photometry_before_approval(self):
+        reference_id = self.add_capture(53)
+        self.obs.residual_tracks = MagicMock(return_value=[{
+            "reference_capture_id":reference_id, "persistent":True,
+            "ra":123.4, "dec":-20.5, "observations":2, "max_snr":12,
+            "capture_ids":[2,3], "detections":[]}])
+        candidate = self.obs.promote_track(reference_id,123.4,-20.5)
+        with self.assertRaisesRegex(ValueError, "測光値"):
+            self.obs.review(candidate["id"],"approve")
+        measured = self.obs.record_photometry(candidate["id"],18.25)
+        self.assertEqual(measured["magnitude"],18.25)
+        self.obs.review(candidate["id"],"approve")
+        self.assertEqual(self.store.candidate(candidate["id"])["status"],"approved")
 
     @patch("s3obs.pipeline.render_fits_preview")
     @patch("s3obs.pipeline.inspect_fits")

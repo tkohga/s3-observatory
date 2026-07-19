@@ -43,6 +43,10 @@ CREATE TABLE IF NOT EXISTS comparisons (
  preview_path TEXT NOT NULL, created_at TEXT NOT NULL, metrics TEXT NOT NULL,
  UNIQUE(science_capture_id, reference_capture_id)
 );
+CREATE TABLE IF NOT EXISTS capture_references (
+ target TEXT PRIMARY KEY, capture_id INTEGER NOT NULL REFERENCES captures(id),
+ created_at TEXT NOT NULL
+);
 """
 
 class Store:

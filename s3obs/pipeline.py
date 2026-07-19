@@ -133,6 +133,28 @@ class Observatory:
         return self.store.all("SELECT * FROM comparisons WHERE id=?",
                               (comparison_id,))[0]
 
+    def set_reference(self, capture_id):
+        try: capture_id = int(capture_id)
+        except (TypeError, ValueError) as exc: raise ValueError("画像IDが不正です") from exc
+        rows = self.store.all("SELECT * FROM captures WHERE id=?", (capture_id,))
+        if not rows: raise ValueError("参照にする撮影画像が見つかりません")
+        capture = rows[0]
+        header = json.loads(capture["header"])
+        analysis = header.get("_analysis", {})
+        if analysis.get("usable") is False:
+            raise ValueError("品質注意の画像は参照画像に設定できません")
+        if int(header.get("STACKCNT") or 1) < 3:
+            raise ValueError("参照画像には3枚以上のスタックが必要です")
+        target = str(capture.get("target") or header.get("OBJECT") or "").strip()
+        if not target: raise ValueError("対象名のない画像は参照に設定できません")
+        self.store.execute("""INSERT INTO capture_references(target,capture_id,created_at)
+            VALUES(?,?,?) ON CONFLICT(target) DO UPDATE SET
+            capture_id=excluded.capture_id,created_at=excluded.created_at""",
+            (target, capture_id, utcnow()))
+        self.log("参照画像を設定", f"{target}: 撮影 #{capture_id}", "success")
+        return self.store.all("SELECT * FROM capture_references WHERE target=?",
+                              (target,))[0]
+
     def residual_tracks(self):
         comparisons = self.store.all(
             "SELECT science_capture_id,reference_capture_id,metrics FROM comparisons ORDER BY id")
@@ -149,6 +171,47 @@ class Observatory:
         return sorted(tracks, key=lambda item:(item["persistent"],
                                                item["observations"],
                                                item["max_snr"]), reverse=True)
+
+    def promote_track(self, reference_id, ra, dec):
+        try: reference_id, ra, dec = int(reference_id), float(ra), float(dec)
+        except (TypeError, ValueError) as exc: raise ValueError("追跡座標が不正です") from exc
+        matches = []
+        for track in self.residual_tracks():
+            if track["reference_capture_id"] != reference_id or not track["persistent"]:
+                continue
+            distance = ((track["ra"] - ra) ** 2 + (track["dec"] - dec) ** 2) ** .5 * 3600
+            if distance <= 1: matches.append((distance, track))
+        if not matches: raise ValueError("再現条件を満たす追跡候補が見つかりません")
+        track = min(matches, key=lambda item:item[0])[1]
+        known = Catalog(self.store).match(track["ra"], track["dec"])
+        if known:
+            raise ValueError(f"既知天体 {known[0]['name']} と一致するため昇格できません")
+        existing = self.store.all("""SELECT id,ra,dec FROM candidates
+            WHERE ABS(dec-?)<?""", (track["dec"], 3 / 3600))
+        for candidate in existing:
+            if ((candidate["ra"] - track["ra"]) ** 2 +
+                    (candidate["dec"] - track["dec"]) ** 2) ** .5 * 3600 <= 3:
+                return self.store.candidate(candidate["id"])
+        reference = self.store.all("SELECT target FROM captures WHERE id=?",
+                                   (reference_id,))
+        target = reference[0]["target"] if reference else "未設定フィールド"
+        cid = "S3-" + datetime.now(timezone.utc).strftime("%Y%m%d-") + uuid.uuid4().hex[:4].upper()
+        score = round(min(95, 55 + track["observations"] * 10 +
+                          min(20, track["max_snr"] / 5)))
+        checks = [
+            {"name":"独立撮影", "state":"pass",
+             "detail":f"{track['observations']}回で再現"},
+            {"name":"参照画像", "state":"pass", "detail":f"撮影 #{reference_id} に非検出"},
+            {"name":"ローカルカタログ", "state":"pass", "detail":"照合半径内になし"},
+            {"name":"測光", "state":"warn", "detail":"未実施"},
+            {"name":"外部カタログ", "state":"warn", "detail":"MPC/TNS同期が必要"}]
+        self.store.execute("""INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (cid, target, track["ra"], track["dec"], 0, track["max_snr"], score,
+             "review", "未分類transient", utcnow(),
+             "参照画像にない点像が独立撮影で再現。測光と外部照合が必要。",
+             json.dumps(checks, ensure_ascii=False), None, None))
+        self.log("再現候補をレビューへ追加", f"{cid}: {track['observations']}回で再現", "success")
+        return self.store.candidate(cid)
 
     @staticmethod
     def validate_plan(value):
@@ -256,13 +319,33 @@ class Observatory:
     def review(self, candidate_id, action):
         allowed = {"approve":"approved", "reject":"rejected", "hold":"review"}
         if action not in allowed: raise ValueError("invalid action")
-        if not self.store.candidate(candidate_id): raise KeyError(candidate_id)
+        candidate = self.store.candidate(candidate_id)
+        if not candidate: raise KeyError(candidate_id)
+        if action == "approve" and candidate["magnitude"] <= 0:
+            raise ValueError("承認前に測光値を記録してください")
         self.store.execute("UPDATE candidates SET status=? WHERE id=?", (allowed[action], candidate_id))
         self.log("レビュー更新", f"{candidate_id}: {allowed[action]}", "success" if action=="approve" else "info")
+
+    def record_photometry(self, candidate_id, magnitude):
+        candidate = self.store.candidate(candidate_id)
+        if not candidate: raise KeyError(candidate_id)
+        try: magnitude = float(magnitude)
+        except (TypeError, ValueError) as exc: raise ValueError("測光値が不正です") from exc
+        if not -5 <= magnitude <= 35:
+            raise ValueError("測光値は-5〜35等で指定してください")
+        checks = candidate["checks"]
+        checks = [check for check in checks if check.get("name") != "測光"]
+        checks.append({"name":"測光", "state":"pass",
+                       "detail":f"{magnitude:.2f} mag（手動入力・要検証）"})
+        self.store.execute("UPDATE candidates SET magnitude=?,checks=? WHERE id=?",
+                           (magnitude,json.dumps(checks,ensure_ascii=False),candidate_id))
+        self.log("測光値を記録", f"{candidate_id}: {magnitude:.2f} mag")
+        return self.store.candidate(candidate_id)
 
     def report(self, candidate_id):
         c = self.store.candidate(candidate_id)
         if not c or c["status"] != "approved": raise PermissionError("人間による承認が必要です")
+        if c["magnitude"] <= 0: raise PermissionError("測光値が必要です")
         return {"schema":"TNS discovery report draft", "internal_name":c["id"],
                 "ra_deg":c["ra"], "dec_deg":c["dec"], "discovery_datetime_utc":c["detected_at"],
                 "discovery_mag":c["magnitude"], "filter":"Seestar RGB (unfiltered-equivalent)",

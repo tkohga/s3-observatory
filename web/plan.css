@@ -45,7 +45,9 @@
 .comparison-card h4 { margin:8px 0; }
 .track-summary { display:flex; align-items:center; gap:16px; margin-bottom:14px; padding:12px; border-left:3px solid var(--lime); background:#0b1423; }
 .track-summary small { margin-left:auto; color:var(--muted); }
-.residual-track { display:flex; justify-content:space-between; margin-bottom:8px; padding:10px 12px; border:1px solid var(--line); }
+.residual-track { display:flex; align-items:center; gap:14px; justify-content:space-between; margin-bottom:8px; padding:10px 12px; border:1px solid var(--line); }
+.residual-track button,.capture-actions button { padding:6px 9px; border:1px solid var(--line); background:#171d22; color:var(--ink); cursor:pointer; }
+.capture-actions { display:flex; align-items:center; gap:8px; margin-top:8px; }
 .capture-panel .panel-head button { padding:8px 10px; border:1px solid var(--line); border-radius:3px; background:var(--lime); color:#080c0f; font-weight:700; cursor:pointer; }
 #capture-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top:14px; }
 .capture-card { display:grid; grid-template-columns:150px minmax(0,1fr); gap:12px; padding:10px; border:1px solid var(--line); border-radius:4px; background:#080c0f; }
