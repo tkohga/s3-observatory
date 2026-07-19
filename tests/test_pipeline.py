@@ -2,6 +2,7 @@ import os
 import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from s3obs.db import Store
 from s3obs.catalog import Catalog
@@ -70,6 +71,37 @@ class PipelineTests(unittest.TestCase):
         self.obs.alp.stop_capture = MagicMock(return_value=True)
         self.assertTrue(self.obs.stop_capture())
         self.obs.alp.stop_capture.assert_called_once()
+
+    @patch("s3obs.pipeline.render_fits_preview")
+    @patch("s3obs.pipeline.inspect_fits")
+    def test_import_last_image_downloads_previews_and_records(self, inspect, render):
+        capture_dir = Path(self.tmp.name) / "captures"
+        self.obs.mode = "alp"
+        self.obs.alp.status = MagicMock(return_value={
+            "online": True, "connected": True, "device": 2, "message": "connected",
+            "telemetry": {"target": "10P", "last_image_path": "MyWorks/10P/Stacked.fit"},
+        })
+        def download(_remote, destination):
+            Path(destination).parent.mkdir(parents=True, exist_ok=True)
+            Path(destination).write_bytes(b"fits")
+            return 4
+        self.obs.alp.download_file = MagicMock(side_effect=download)
+        inspect.return_value = {
+            "header": {"OBJECT": "10P", "DATE-OBS": "2026-07-20T01:00:00",
+                       "NAXIS": 3}, "width": 2160, "height": 3840,
+            "channels": 3, "bitpix": 16,
+        }
+        def make_preview(_source, preview):
+            Path(preview).write_bytes(b"png")
+            return {"analysis": {"usable": True, "sources": 3, "trail_candidates": 0}}
+        render.side_effect = make_preview
+        with patch.dict(os.environ, {"S3OBS_CAPTURE_DIR": str(capture_dir)}):
+            capture = self.obs.import_last_image()
+            again = self.obs.import_last_image()
+        self.assertEqual(capture["id"], again["id"])
+        self.assertEqual(capture["target"], "10P")
+        self.assertEqual(self.store.all("SELECT COUNT(*) count FROM captures")[0]["count"], 1)
+        self.obs.alp.download_file.assert_called_once()
 
     @patch("s3obs.pipeline.time.sleep", return_value=None)
     def test_demo_sequence_reaches_review_queue(self, _sleep):

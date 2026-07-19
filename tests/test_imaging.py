@@ -2,7 +2,8 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
-from s3obs.imaging import analyze_pair, associate_sources, frame_quality, read_fits, subtract
+from s3obs.imaging import (analyze_pair, associate_sources, frame_quality,
+                           inspect_fits, read_fits, render_fits_preview, subtract)
 
 def card(key, value=None):
     text = key.ljust(8) if value is None else f"{key:<8}= {str(value):>20}"
@@ -13,6 +14,14 @@ def fits16(width, height, values):
                        card("NAXIS1", width), card("NAXIS2", height), card("END")))
     header += b" " * ((2880 - len(header) % 2880) % 2880)
     pixels = b"".join(struct.pack(">h", value) for value in values)
+    return header + pixels + b"\0" * ((2880 - len(pixels) % 2880) % 2880)
+
+def fits16_rgb(width, height, values):
+    header = b"".join((card("SIMPLE", "T"), card("BITPIX", 16), card("NAXIS", 3),
+                       card("NAXIS1", width), card("NAXIS2", height), card("NAXIS3", 3),
+                       card("BZERO", 32768), card("END")))
+    header += b" " * ((2880 - len(header) % 2880) % 2880)
+    pixels = b"".join(struct.pack(">h", value - 32768) for value in values)
     return header + pixels + b"\0" * ((2880 - len(pixels) % 2880) % 2880)
 
 class ImagingTests(unittest.TestCase):
@@ -33,6 +42,20 @@ class ImagingTests(unittest.TestCase):
             path = Path(tmp) / "broken.fits"
             path.write_bytes(fits16(3, 2, [1,2,3,4,5,6])[:2882])
             with self.assertRaises(ValueError): read_fits(path)
+
+    def test_inspects_and_previews_seestar_rgb_fits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, preview = Path(tmp) / "rgb.fit", Path(tmp) / "preview.png"
+            values = list(range(100, 124)) * 3
+            path.write_bytes(fits16_rgb(6, 4, values))
+            info = inspect_fits(path)
+            rendered = render_fits_preview(path, preview, max_width=6, max_height=4)
+            self.assertEqual((info["width"], info["height"], info["channels"]), (6, 4, 3))
+            self.assertEqual((rendered["width"], rendered["height"]), (6, 4))
+            self.assertIn("sources", rendered["analysis"])
+            self.assertTrue(preview.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+            with self.assertRaisesRegex(ValueError, "RGB FITS"):
+                read_fits(path)
 
     def test_detects_new_point_source(self):
         reference = [[100 + (x+y)%3 for x in range(15)] for y in range(15)]

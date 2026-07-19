@@ -35,4 +35,12 @@
 .capture-controls button:first-child { background:var(--lime); color:#080c0f; font-weight:700; }
 .capture-controls button:disabled { opacity:.35; cursor:not-allowed; }
 .capture-controls small { margin-left:auto; color:var(--muted); font-size:8px; }
-@media(max-width:900px) { .hero { height:auto; } .plan,.catalog-form { grid-template-columns:1fr 1fr; } .alp-telemetry { grid-template-columns:repeat(2,1fr); } .capture-controls { flex-wrap:wrap; } .capture-controls small { width:100%; } }
+.capture-panel { margin-top:16px; min-height:0; }
+.capture-panel .panel-head button { padding:8px 10px; border:1px solid var(--line); border-radius:3px; background:var(--lime); color:#080c0f; font-weight:700; cursor:pointer; }
+#capture-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top:14px; }
+.capture-card { display:grid; grid-template-columns:150px minmax(0,1fr); gap:12px; padding:10px; border:1px solid var(--line); border-radius:4px; background:#080c0f; }
+.capture-card img { width:150px; height:190px; object-fit:cover; border-radius:3px; background:#020405; }
+.capture-card h4 { margin:7px 0; }
+.capture-card p,.capture-card small { display:block; overflow:hidden; margin:4px 0; color:var(--muted); font-size:9px; text-overflow:ellipsis; white-space:nowrap; }
+.fits-download { display:inline-block; margin-top:8px; color:var(--lime); font-size:9px; text-decoration:none; }
+@media(max-width:900px) { .hero { height:auto; } .plan,.catalog-form,#capture-list { grid-template-columns:1fr; } .alp-telemetry { grid-template-columns:repeat(2,1fr); } .capture-controls { flex-wrap:wrap; } .capture-controls small { width:100%; } }

@@ -32,6 +32,7 @@ export S3OBS_MODE=alp
 export SEESTAR_ALP_URL=http://seestar-alp.local:5555
 export SEESTAR_ALP_DEVICE=auto
 export SEESTAR_ALP_IMAGE_BASE=http://seestar-alp.local:7556
+export SEESTAR_DEVICE_URL=http://192.168.11.119
 python3 -m s3obs
 ```
 
@@ -41,6 +42,10 @@ ALP/Seestar側のスタック設定が適用され、S3 Observatoryの露出秒�
 として保持されます。`SEESTAR_ALP_DEVICE=auto`ではデバイス1〜4から接続中の機体を
 自動検出します。「現在位置でスタック開始」は自動導入せず、Seestarが現在向いている
 方向の撮影だけを開始します。デモモードは実機に命令を送りません。
+
+撮影後に「最新FITSを取り込む」を押すと、`SEESTAR_DEVICE_URL`から保存FITSを
+`data/captures/`へ取得します。Seestar S30の2160×3840×3 RGB FITSを検証し、
+依存ライブラリなしでPNGプレビューを生成して撮影画像アーカイブへ登録します。
 
 ## 安全インターロック
 

@@ -29,6 +29,13 @@ CREATE TABLE IF NOT EXISTS catalog_syncs (
  id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, status TEXT NOT NULL,
  started_at TEXT NOT NULL, finished_at TEXT, imported INTEGER NOT NULL DEFAULT 0, error TEXT
 );
+CREATE TABLE IF NOT EXISTS captures (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, device INTEGER NOT NULL, target TEXT,
+ remote_path TEXT NOT NULL UNIQUE, local_path TEXT NOT NULL, preview_path TEXT NOT NULL,
+ bytes INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
+ channels INTEGER NOT NULL, bitpix INTEGER NOT NULL, captured_at TEXT NOT NULL,
+ header TEXT NOT NULL
+);
 """
 
 class Store:

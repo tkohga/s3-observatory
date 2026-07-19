@@ -4,9 +4,10 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from .alp import AlpClient
 from .catalog import Catalog
-from .imaging import analyze_pair, associate_sources
+from .imaging import analyze_pair, associate_sources, inspect_fits, render_fits_preview
 
 def utcnow(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -66,6 +67,36 @@ class Observatory:
         self._alp_checked_at = 0
         self.log("撮影停止", f"デバイス{self.alp.device}のスタックを停止")
         return result
+
+    def import_last_image(self):
+        if self.mode != "alp": raise SafetyError("実機モードでのみ画像を取得できます")
+        status = self.alp_status()
+        telemetry = status.get("telemetry", {})
+        remote_path = telemetry.get("last_image_path")
+        if not status["connected"] or not remote_path:
+            raise SafetyError("取得可能なSeestar画像がありません")
+        existing = self.store.all("SELECT * FROM captures WHERE remote_path=?", (remote_path,))
+        if existing: return existing[0]
+        filename = Path(remote_path).name
+        destination = Path(os.getenv("S3OBS_CAPTURE_DIR", "data/captures")) / filename
+        byte_count = self.alp.download_file(remote_path, destination)
+        info = inspect_fits(destination)
+        preview = destination.with_suffix(".png")
+        preview_info = render_fits_preview(destination, preview)
+        header = info["header"]
+        selected_header = {key: header.get(key) for key in (
+            "OBJECT", "DATE-OBS", "EXPTIME", "EXPOSURE", "FILTER", "INSTRUME",
+            "STACKCNT", "RA", "DEC", "CRVAL1", "CRVAL2", "GAIN", "CCD-TEMP")}
+        selected_header["_analysis"] = preview_info.get("analysis", {})
+        capture_id = self.store.execute("""INSERT INTO captures
+            (device,target,remote_path,local_path,preview_path,bytes,width,height,
+             channels,bitpix,captured_at,header) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (self.alp.device, header.get("OBJECT") or telemetry.get("target"), remote_path,
+             str(destination), str(preview), byte_count, info["width"], info["height"],
+             info["channels"], info["bitpix"], header.get("DATE-OBS") or utcnow(),
+             json.dumps(selected_header, ensure_ascii=False)))
+        self.log("FITS取り込み", f"{filename} ({byte_count / 1024 / 1024:.1f} MB)", "success")
+        return self.store.all("SELECT * FROM captures WHERE id=?", (capture_id,))[0]
 
     @staticmethod
     def validate_plan(value):

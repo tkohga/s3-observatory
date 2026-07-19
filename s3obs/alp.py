@@ -2,7 +2,8 @@ import json
 import os
 import threading
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from pathlib import Path
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 
@@ -20,6 +21,7 @@ class AlpClient:
         self.device = 1 if self.auto_device else int(configured)
         self._image_url = image_url or os.getenv("SEESTAR_ALP_IMAGE_URL")
         self.image_base = os.getenv("SEESTAR_ALP_IMAGE_BASE", "http://127.0.0.1:7556").rstrip("/")
+        self.device_base = os.getenv("SEESTAR_DEVICE_URL", "").rstrip("/")
         self.timeout = timeout
         self._transaction = 0
         self._lock = threading.Lock()
@@ -112,9 +114,12 @@ class AlpClient:
         save_image = events.get("SaveImage", {})
         output = stack.get("output_file", {})
         files = output.get("files", []) if isinstance(output, dict) else []
+        output_path = output.get("path", "") if isinstance(output, dict) else ""
         latest = files[0].get("name") if files else (
             save_image.get("filename") or stack.get("jpg_name"))
-        output_path = output.get("path", "") if isinstance(output, dict) else ""
+        remote_path = save_image.get("fullname")
+        if not remote_path and output_path and latest:
+            remote_path = f"{output_path.rstrip('/')}/{latest}"
         inferred_target = output_path.rstrip("/").rsplit("/", 1)[-1] if output_path else None
         solved = plate_solve.get("result", {}).get("ra_dec") or plate_solve.get("ra_dec") or [None, None]
         exposure_seconds = (
@@ -131,10 +136,36 @@ class AlpClient:
             "dropped_frames": stack.get("dropped_frame", 0),
             "exposure_seconds": exposure_seconds,
             "last_image": latest,
+            "last_image_path": remote_path,
             "solved_ra_hours": solved[0],
             "solved_dec_deg": solved[1],
             "error": stack.get("error") if stack.get("error") not in (None, "no error") else None,
         }
+
+    def download_file(self, remote_path, destination, max_bytes=512 * 1024 * 1024):
+        if not self.device_base: raise AlpError("SEESTAR_DEVICE_URLが設定されていません")
+        clean = str(remote_path or "").strip().lstrip("/")
+        if not clean or ".." in Path(clean).parts: raise AlpError("画像パスが不正です")
+        request = Request(f"{self.device_base}/{quote(clean, safe='/')}", method="GET")
+        destination, written = Path(destination), 0
+        temporary = destination.with_suffix(destination.suffix + ".part")
+        try:
+            with urlopen(request, timeout=max(30, self.timeout)) as response:
+                length = int(response.headers.get("Content-Length", 0) or 0)
+                if length > max_bytes: raise AlpError("画像ファイルが大きすぎます")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with temporary.open("wb") as output:
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk: break
+                        written += len(chunk)
+                        if written > max_bytes: raise AlpError("画像ファイルが大きすぎます")
+                        output.write(chunk)
+            temporary.replace(destination)
+            return written
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise
 
     def status(self):
         try:

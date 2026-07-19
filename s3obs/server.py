@@ -27,6 +27,34 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/api/alp/live":
             if observatory.mode != "alp": return self.send_json({"error":"ライブ画像は実機モードで利用できます"},503)
             self.send_response(302); self.send_header("Location",observatory.alp.image_url); self.end_headers(); return
+        if path=="/api/captures":
+            rows=store.all("SELECT * FROM captures ORDER BY id DESC LIMIT 20")
+            for row in rows:
+                row["header"]=json.loads(row["header"])
+                row["preview_url"]=f"/api/captures/{row['id']}/preview"
+                row["fits_url"]=f"/api/captures/{row['id']}/fits"
+            return self.send_json(rows)
+        if path.startswith("/api/captures/") and path.endswith("/preview"):
+            try: capture_id=int(path.split("/")[3])
+            except (ValueError,IndexError): return self.send_error(404)
+            rows=store.all("SELECT preview_path FROM captures WHERE id=?",(capture_id,))
+            if not rows: return self.send_error(404)
+            preview=(ROOT/rows[0]["preview_path"]).resolve()
+            if (ROOT/"data"/"captures").resolve() not in preview.parents or not preview.is_file(): return self.send_error(404)
+            data=preview.read_bytes(); self.send_response(200); self.send_header("Content-Type","image/png"); self.send_header("Content-Length",len(data)); self.end_headers(); return self.wfile.write(data)
+        if path.startswith("/api/captures/") and path.endswith("/fits"):
+            try: capture_id=int(path.split("/")[3])
+            except (ValueError,IndexError): return self.send_error(404)
+            rows=store.all("SELECT local_path FROM captures WHERE id=?",(capture_id,))
+            if not rows: return self.send_error(404)
+            source=(ROOT/rows[0]["local_path"]).resolve()
+            if (ROOT/"data"/"captures").resolve() not in source.parents or not source.is_file(): return self.send_error(404)
+            self.send_response(200); self.send_header("Content-Type","application/fits")
+            self.send_header("Content-Disposition",f'attachment; filename="{source.name.replace(chr(34), "")}"')
+            self.send_header("Content-Length",source.stat().st_size); self.end_headers()
+            with source.open("rb") as stream:
+                while chunk:=stream.read(1024*1024): self.wfile.write(chunk)
+            return
         if path=="/api/candidates":
             rows=store.all("SELECT * FROM candidates ORDER BY detected_at DESC")
             for r in rows: r["checks"]=json.loads(r["checks"])
@@ -63,6 +91,10 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/api/alp/stop-capture":
             try: return self.send_json({"ok":True,"result":observatory.stop_capture()})
             except SafetyError as e: return self.send_json({"error":str(e)},409)
+        if path=="/api/alp/import-last":
+            try: return self.send_json(observatory.import_last_image(),201)
+            except SafetyError as e: return self.send_json({"error":str(e)},409)
+            except Exception as e: return self.send_json({"error":f"FITS取り込みに失敗しました: {e}"},502)
         if path.startswith("/api/candidates/") and path.endswith("/review"):
             cid=path.split("/")[3]
             try: observatory.review(cid,self.body().get("action")); return self.send_json({"ok":True})

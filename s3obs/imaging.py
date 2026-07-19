@@ -7,6 +7,7 @@ a dedicated worker before entering this boundary.
 import math
 import statistics
 import struct
+import zlib
 from pathlib import Path
 
 FITS_BLOCK = 2880
@@ -18,29 +19,114 @@ def _value(text):
     try: return float(raw.replace("D", "E")) if any(c in raw for c in ".ED") else int(raw)
     except ValueError: return raw
 
-def read_fits(path, max_pixels=40_000_000):
-    data = Path(path).read_bytes()
+def read_fits_header(path):
     header, end = {}, None
-    for offset in range(0, min(len(data), FITS_BLOCK * 128), 80):
-        card = data[offset:offset + 80].decode("ascii", "replace")
-        key = card[:8].strip()
-        if key == "END": end = offset + 80; break
-        if len(card) > 9 and card[8] == "=": header[key] = _value(card[10:])
+    with Path(path).open("rb") as source:
+        for offset in range(0, FITS_BLOCK * 128, 80):
+            raw = source.read(80)
+            if len(raw) < 80: break
+            card = raw.decode("ascii", "replace")
+            key = card[:8].strip()
+            if key == "END": end = offset + 80; break
+            if len(card) > 9 and card[8] == "=": header[key] = _value(card[10:])
     if end is None: raise ValueError("FITS header has no END card")
     if header.get("SIMPLE") is not True: raise ValueError("not a SIMPLE primary FITS image")
-    if header.get("NAXIS") != 2: raise ValueError("only two-dimensional primary FITS images are supported")
-    width, height = int(header.get("NAXIS1", 0)), int(header.get("NAXIS2", 0))
-    if width <= 0 or height <= 0 or width * height > max_pixels: raise ValueError("invalid or oversized FITS dimensions")
-    formats = {8:(">B",1), 16:(">h",2), 32:(">i",4), -32:(">f",4), -64:(">d",8)}
+    return header, math.ceil(end / FITS_BLOCK) * FITS_BLOCK
+
+def inspect_fits(path, max_pixels=80_000_000):
+    header, data_offset = read_fits_header(path)
+    axes = [int(header.get(f"NAXIS{i}", 0)) for i in range(1, int(header.get("NAXIS", 0)) + 1)]
+    if len(axes) not in (2, 3) or any(axis <= 0 for axis in axes):
+        raise ValueError("only two-dimensional or RGB primary FITS images are supported")
+    if len(axes) == 3 and axes[2] not in (1, 3):
+        raise ValueError("only one- or three-channel FITS images are supported")
+    pixel_count = math.prod(axes)
+    if pixel_count > max_pixels: raise ValueError("invalid or oversized FITS dimensions")
     bitpix = int(header.get("BITPIX", 0))
+    sizes = {8:1, 16:2, 32:4, -32:4, -64:8}
+    if bitpix not in sizes: raise ValueError(f"unsupported BITPIX: {bitpix}")
+    expected_bytes = pixel_count * sizes[bitpix]
+    if Path(path).stat().st_size < data_offset + expected_bytes:
+        raise ValueError("truncated FITS pixel data")
+    return {"header":header, "width":axes[0], "height":axes[1],
+            "channels":axes[2] if len(axes) == 3 else 1,
+            "bitpix":bitpix, "data_offset":data_offset,
+            "pixel_count":pixel_count, "expected_bytes":expected_bytes}
+
+def read_fits(path, max_pixels=40_000_000):
+    info = inspect_fits(path, max_pixels=max_pixels)
+    header, width, height = info["header"], info["width"], info["height"]
+    if info["channels"] != 1: raise ValueError("RGB FITS requires preview/worker normalization")
+    data = Path(path).read_bytes()
+    formats = {8:(">B",1), 16:(">h",2), 32:(">i",4), -32:(">f",4), -64:(">d",8)}
+    bitpix = info["bitpix"]
     if bitpix not in formats: raise ValueError(f"unsupported BITPIX: {bitpix}")
-    fmt, size = formats[bitpix]; start = math.ceil(end / FITS_BLOCK) * FITS_BLOCK
+    fmt, size = formats[bitpix]; start = info["data_offset"]
     expected = width * height * size
     if len(data) < start + expected: raise ValueError("truncated FITS pixel data")
     scale, zero = float(header.get("BSCALE", 1)), float(header.get("BZERO", 0))
     values = [v[0] * scale + zero for v in struct.iter_unpack(fmt, data[start:start + expected])]
     return {"header":header, "width":width, "height":height,
             "pixels":[values[y * width:(y + 1) * width] for y in range(height)]}
+
+def render_fits_preview(path, output_path, max_width=720, max_height=720):
+    """Render a dependency-free stretched PNG from mono or planar RGB FITS."""
+    info = inspect_fits(path)
+    width, height, channels = info["width"], info["height"], info["channels"]
+    scale = max(width / max_width, height / max_height, 1)
+    out_width, out_height = max(1, round(width / scale)), max(1, round(height / scale))
+    bitpix = info["bitpix"]
+    formats = {8:(">B",1), 16:(">h",2), 32:(">i",4), -32:(">f",4), -64:(">d",8)}
+    fmt, size = formats[bitpix]
+    bscale, bzero = float(info["header"].get("BSCALE", 1)), float(info["header"].get("BZERO", 0))
+    planes = [[] for _ in range(channels)]
+    with Path(path).open("rb") as source:
+        for out_y in range(out_height):
+            source_y = min(height - 1, int((out_height - 1 - out_y) * scale))
+            for out_x in range(out_width):
+                source_x = min(width - 1, int(out_x * scale))
+                pixel = source_y * width + source_x
+                for channel in range(channels):
+                    offset = info["data_offset"] + (channel * width * height + pixel) * size
+                    source.seek(offset)
+                    value = struct.unpack(fmt, source.read(size))[0] * bscale + bzero
+                    planes[channel].append(float(value))
+    if channels == 1: planes = planes * 3
+    stretched = []
+    for plane in planes[:3]:
+        ordered = sorted(plane)
+        low = ordered[int((len(ordered) - 1) * .50)]
+        high = ordered[int((len(ordered) - 1) * .999)]
+        span = max(1e-9, high - low)
+        stretched.append(bytes(min(255, round(255 * math.asinh(max(0, value - low) / span * 10) / math.asinh(10)))
+                               for value in plane))
+    rows = bytearray()
+    for y in range(out_height):
+        rows.append(0)
+        start = y * out_width
+        for x in range(out_width):
+            index = start + x
+            rows.extend((stretched[0][index], stretched[1][index], stretched[2][index]))
+    def chunk(kind, payload):
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+    png = (b"\x89PNG\r\n\x1a\n" +
+           chunk(b"IHDR", struct.pack(">IIBBBBB", out_width, out_height, 8, 2, 0, 0, 0)) +
+           chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b""))
+    Path(output_path).write_bytes(png)
+    luminance_flat = [sum(plane[index] for plane in planes[:3]) / 3
+                      for index in range(out_width * out_height)]
+    luminance = [luminance_flat[y * out_width:(y + 1) * out_width]
+                 for y in range(out_height)]
+    quality = frame_quality(luminance)
+    sources = detect_sources(luminance, sigma=6, max_sources=200)
+    trails = sum(source["elongation"] >= 2.5 for source in sources)
+    return {"path":str(output_path), "width":out_width, "height":out_height,
+            "source_width":width, "source_height":height, "channels":channels,
+            "analysis":{"background":round(quality["background"], 3),
+                        "noise":round(quality["noise"], 3),
+                        "saturation_fraction":round(quality["saturation_fraction"], 6),
+                        "usable":quality["usable"], "sources":len(sources),
+                        "trail_candidates":trails}}
 
 def frame_quality(pixels):
     flat = [float(v) for row in pixels for v in row if math.isfinite(v)]
