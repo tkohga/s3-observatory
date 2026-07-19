@@ -8,7 +8,8 @@ from pathlib import Path
 from .alp import AlpClient
 from .catalog import Catalog
 from .imaging import (analyze_pair, associate_sources, inspect_fits,
-                      render_fits_difference, render_fits_preview)
+                      associate_sky_residuals, render_fits_difference,
+                      render_fits_preview)
 
 def utcnow(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -123,6 +124,23 @@ class Observatory:
                  "success")
         return self.store.all("SELECT * FROM comparisons WHERE id=?",
                               (comparison_id,))[0]
+
+    def residual_tracks(self):
+        comparisons = self.store.all(
+            "SELECT science_capture_id,reference_capture_id,metrics FROM comparisons ORDER BY id")
+        grouped = {}
+        for comparison in comparisons:
+            metrics = json.loads(comparison["metrics"])
+            grouped.setdefault(comparison["reference_capture_id"], []).append({
+                "capture_id":comparison["science_capture_id"],
+                "sources":metrics.get("sources", [])})
+        tracks = []
+        for reference_id, observations in grouped.items():
+            for track in associate_sky_residuals(observations):
+                tracks.append({**track, "reference_capture_id":reference_id})
+        return sorted(tracks, key=lambda item:(item["persistent"],
+                                               item["observations"],
+                                               item["max_snr"]), reverse=True)
 
     @staticmethod
     def validate_plan(value):

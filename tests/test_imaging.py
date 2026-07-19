@@ -2,7 +2,8 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
-from s3obs.imaging import (analyze_pair, associate_sources, classify_residuals, frame_quality,
+from s3obs.imaging import (analyze_pair, associate_sky_residuals, associate_sources,
+                           classify_residuals, frame_quality,
                            inspect_fits, read_fits, render_fits_difference,
                            render_fits_preview, subtract)
 
@@ -116,6 +117,17 @@ class ImagingTests(unittest.TestCase):
         self.assertIn("linear_artifact", kinds)
         self.assertIn("single_pixel", kinds)
         self.assertIn("subtraction_residual", kinds)
+
+    def test_associates_only_independent_sky_observations(self):
+        observations = [
+            {"capture_id":1, "sources":[{"ra":10.0, "dec":20.0, "snr":8},
+                                        {"ra":11.0, "dec":20.0, "snr":7}]},
+            {"capture_id":2, "sources":[{"ra":10.0003, "dec":20.0002, "snr":9}]},
+        ]
+        tracks = associate_sky_residuals(observations, tolerance_arcsec=2)
+        self.assertTrue(tracks[0]["persistent"])
+        self.assertEqual(tracks[0]["observations"], 2)
+        self.assertFalse(tracks[-1]["persistent"])
 
     def test_associates_persistent_source_and_rejects_single_frame(self):
         frames = [[self.source(10,10)], [self.source(10.1,10)], [],

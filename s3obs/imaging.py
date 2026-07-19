@@ -201,6 +201,14 @@ def render_fits_difference(science_path, reference_path, output_path,
         summary[kind] = summary.get(kind, 0) + 1
     point_sources = [item for item in components
                      if item["classification"] == "point_source"]
+    for source in point_sources:
+        full_x = source["x"] * science["scale"] + 1
+        full_y = (height - 1 - source["y"]) * science["scale"] + 1
+        delta_x, delta_y = full_x - sh["CRPIX1"], full_y - sh["CRPIX2"]
+        source["ra"] = round(sh["CRVAL1"] + sh["CD1_1"] * delta_x +
+                             sh["CD1_2"] * delta_y, 7)
+        source["dec"] = round(sh["CRVAL2"] + sh["CD2_1"] * delta_x +
+                              sh["CD2_2"] * delta_y, 7)
     stack_count = int(sh.get("STACKCNT", 1))
     review_eligible = stack_count >= 3
     candidates = point_sources if review_eligible else []
@@ -210,8 +218,42 @@ def render_fits_difference(science_path, reference_path, output_path,
             "residual_noise":round(frame_quality(rows)["noise"], 3),
             "stack_count":stack_count, "review_eligible":review_eligible,
             "point_residuals":len(point_sources), "candidates":len(candidates),
-            "classification_counts":summary, "sources":candidates[:20],
+            "classification_counts":summary, "sources":point_sources[:100],
+            "eligible_sources":candidates[:100],
             "residuals":components[:100]}
+
+def associate_sky_residuals(observations, tolerance_arcsec=8, min_observations=2):
+    """Associate point residuals from independent captures in sky coordinates."""
+    tracks = []
+    for observation in observations:
+        capture_id = observation["capture_id"]
+        for source in observation.get("sources", []):
+            if source.get("ra") is None or source.get("dec") is None: continue
+            best = None
+            for track in tracks:
+                if capture_id in track["capture_ids"]: continue
+                dec = math.radians((track["dec"] + source["dec"]) / 2)
+                dra = (track["ra"] - source["ra"]) * math.cos(dec)
+                distance = math.hypot(dra, track["dec"] - source["dec"]) * 3600
+                if distance <= tolerance_arcsec and (best is None or distance < best[0]):
+                    best = (distance, track)
+            if best:
+                track = best[1]
+                track["detections"].append({**source, "capture_id":capture_id})
+                track["capture_ids"].append(capture_id)
+                track["ra"] = statistics.mean(item["ra"] for item in track["detections"])
+                track["dec"] = statistics.mean(item["dec"] for item in track["detections"])
+            else:
+                tracks.append({"ra":source["ra"], "dec":source["dec"],
+                               "capture_ids":[capture_id],
+                               "detections":[{**source, "capture_id":capture_id}]})
+    for track in tracks:
+        track["observations"] = len(track["capture_ids"])
+        track["persistent"] = track["observations"] >= min_observations
+        track["ra"] = round(track["ra"], 7); track["dec"] = round(track["dec"], 7)
+        track["max_snr"] = max(item.get("snr", 0) for item in track["detections"])
+    return sorted(tracks, key=lambda item:(item["persistent"], item["observations"],
+                                           item["max_snr"]), reverse=True)
 
 def classify_residuals(difference, sigma=8.0, max_components=1000):
     """Classify connected difference residuals by polarity and morphology."""

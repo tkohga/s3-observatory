@@ -44,6 +44,8 @@ class Handler(BaseHTTPRequestHandler):
                 row["metrics"]=json.loads(row["metrics"])
                 row["preview_url"]=f"/api/comparisons/{row['id']}/preview"
             return self.send_json(rows)
+        if path=="/api/residual-tracks":
+            return self.send_json(observatory.residual_tracks())
         if path.startswith("/api/comparisons/") and path.endswith("/preview"):
             try: comparison_id=int(path.split("/")[3])
             except (ValueError,IndexError): return self.send_error(404)
