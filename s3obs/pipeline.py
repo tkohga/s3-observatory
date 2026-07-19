@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from .alp import AlpClient
 from .catalog import Catalog
-from .imaging import analyze_pair, associate_sources, inspect_fits, render_fits_preview
+from .imaging import (analyze_pair, associate_sources, inspect_fits,
+                      render_fits_difference, render_fits_preview)
 
 def utcnow(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -97,6 +98,31 @@ class Observatory:
              json.dumps(selected_header, ensure_ascii=False)))
         self.log("FITS取り込み", f"{filename} ({byte_count / 1024 / 1024:.1f} MB)", "success")
         return self.store.all("SELECT * FROM captures WHERE id=?", (capture_id,))[0]
+
+    def compare_captures(self, science_id, reference_id):
+        try: science_id, reference_id = int(science_id), int(reference_id)
+        except (TypeError, ValueError) as exc: raise ValueError("画像IDが不正です") from exc
+        if science_id == reference_id: raise ValueError("異なる2枚の画像を選んでください")
+        existing = self.store.all("""SELECT * FROM comparisons
+            WHERE science_capture_id=? AND reference_capture_id=?""",
+            (science_id, reference_id))
+        if existing: return existing[0]
+        science = self.store.all("SELECT * FROM captures WHERE id=?", (science_id,))
+        reference = self.store.all("SELECT * FROM captures WHERE id=?", (reference_id,))
+        if not science or not reference: raise ValueError("比較する撮影画像が見つかりません")
+        output = Path(os.getenv("S3OBS_CAPTURE_DIR", "data/captures")) / (
+            f"difference_{science_id}_{reference_id}.png")
+        metrics = render_fits_difference(
+            science[0]["local_path"], reference[0]["local_path"], output)
+        comparison_id = self.store.execute("""INSERT INTO comparisons
+            (science_capture_id,reference_capture_id,preview_path,created_at,metrics)
+            VALUES(?,?,?,?,?)""", (science_id, reference_id, str(output), utcnow(),
+                                   json.dumps(metrics, ensure_ascii=False)))
+        self.log("差分画像を生成",
+                 f"撮影 #{science_id} − 参照 #{reference_id}: 候補 {metrics['candidates']}件",
+                 "success")
+        return self.store.all("SELECT * FROM comparisons WHERE id=?",
+                              (comparison_id,))[0]
 
     @staticmethod
     def validate_plan(value):

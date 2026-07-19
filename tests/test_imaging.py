@@ -3,7 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from s3obs.imaging import (analyze_pair, associate_sources, frame_quality,
-                           inspect_fits, read_fits, render_fits_preview, subtract)
+                           inspect_fits, read_fits, render_fits_difference,
+                           render_fits_preview, subtract)
 
 def card(key, value=None):
     text = key.ljust(8) if value is None else f"{key:<8}= {str(value):>20}"
@@ -22,6 +23,16 @@ def fits16_rgb(width, height, values):
                        card("BZERO", 32768), card("END")))
     header += b" " * ((2880 - len(header) % 2880) % 2880)
     pixels = b"".join(struct.pack(">h", value - 32768) for value in values)
+    return header + pixels + b"\0" * ((2880 - len(pixels) % 2880) % 2880)
+
+def fits16_wcs(width, height, values, crpix1):
+    header = b"".join((card("SIMPLE", "T"), card("BITPIX", 16), card("NAXIS", 2),
+        card("NAXIS1", width), card("NAXIS2", height), card("CRPIX1", crpix1),
+        card("CRPIX2", height / 2), card("CRVAL1", 100.0), card("CRVAL2", -20.0),
+        card("CD1_1", -0.001), card("CD1_2", 0.0), card("CD2_1", 0.0),
+        card("CD2_2", -0.001), card("END")))
+    header += b" " * ((2880 - len(header) % 2880) % 2880)
+    pixels = b"".join(struct.pack(">h", value) for value in values)
     return header + pixels + b"\0" * ((2880 - len(pixels) % 2880) % 2880)
 
 class ImagingTests(unittest.TestCase):
@@ -73,6 +84,20 @@ class ImagingTests(unittest.TestCase):
         quality = frame_quality([[1,1,1],[1,9,1],[1,1,1]])
         self.assertEqual(quality["background"], 1)
         with self.assertRaises(ValueError): subtract([[1]], [[1,2]])
+
+    def test_renders_wcs_aligned_difference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            science, reference, preview = (Path(tmp) / name for name in
+                                           ("science.fit", "reference.fit", "diff.png"))
+            base = [100] * 64
+            ref, sci = base[:], base[:]
+            ref[3 * 8 + 3] = 500
+            sci[3 * 8 + 4] = 500
+            science.write_bytes(fits16_wcs(8, 8, sci, 5))
+            reference.write_bytes(fits16_wcs(8, 8, ref, 4))
+            result = render_fits_difference(science, reference, preview, 8, 8)
+            self.assertAlmostEqual(result["offset_x"], -1)
+            self.assertTrue(preview.read_bytes().startswith(b"\x89PNG"))
 
     def test_associates_persistent_source_and_rejects_single_frame(self):
         frames = [[self.source(10,10)], [self.source(10.1,10)], [],

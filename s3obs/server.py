@@ -34,6 +34,24 @@ class Handler(BaseHTTPRequestHandler):
                 row["preview_url"]=f"/api/captures/{row['id']}/preview"
                 row["fits_url"]=f"/api/captures/{row['id']}/fits"
             return self.send_json(rows)
+        if path=="/api/comparisons":
+            rows=store.all("""SELECT comparisons.*, science.target science_target,
+                reference.target reference_target FROM comparisons
+                JOIN captures science ON science.id=science_capture_id
+                JOIN captures reference ON reference.id=reference_capture_id
+                ORDER BY comparisons.id DESC LIMIT 20""")
+            for row in rows:
+                row["metrics"]=json.loads(row["metrics"])
+                row["preview_url"]=f"/api/comparisons/{row['id']}/preview"
+            return self.send_json(rows)
+        if path.startswith("/api/comparisons/") and path.endswith("/preview"):
+            try: comparison_id=int(path.split("/")[3])
+            except (ValueError,IndexError): return self.send_error(404)
+            rows=store.all("SELECT preview_path FROM comparisons WHERE id=?",(comparison_id,))
+            if not rows: return self.send_error(404)
+            preview=(ROOT/rows[0]["preview_path"]).resolve()
+            if (ROOT/"data"/"captures").resolve() not in preview.parents or not preview.is_file(): return self.send_error(404)
+            data=preview.read_bytes(); self.send_response(200); self.send_header("Content-Type","image/png"); self.send_header("Content-Length",len(data)); self.end_headers(); return self.wfile.write(data)
         if path.startswith("/api/captures/") and path.endswith("/preview"):
             try: capture_id=int(path.split("/")[3])
             except (ValueError,IndexError): return self.send_error(404)
@@ -95,6 +113,12 @@ class Handler(BaseHTTPRequestHandler):
             try: return self.send_json(observatory.import_last_image(),201)
             except SafetyError as e: return self.send_json({"error":str(e)},409)
             except Exception as e: return self.send_json({"error":f"FITS取り込みに失敗しました: {e}"},502)
+        if path=="/api/comparisons":
+            value=self.body()
+            try: return self.send_json(observatory.compare_captures(
+                value.get("science_id"), value.get("reference_id")),201)
+            except ValueError as e: return self.send_json({"error":str(e)},400)
+            except Exception as e: return self.send_json({"error":f"差分生成に失敗しました: {e}"},502)
         if path.startswith("/api/candidates/") and path.endswith("/review"):
             cid=path.split("/")[3]
             try: observatory.review(cid,self.body().get("action")); return self.send_json({"ok":True})

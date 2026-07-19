@@ -71,6 +71,35 @@ def read_fits(path, max_pixels=40_000_000):
 
 def render_fits_preview(path, output_path, max_width=720, max_height=720):
     """Render a dependency-free stretched PNG from mono or planar RGB FITS."""
+    sampled = sample_fits(path, max_width, max_height)
+    info, planes = sampled["info"], sampled["planes"]
+    width, height, channels = info["width"], info["height"], info["channels"]
+    out_width, out_height = sampled["width"], sampled["height"]
+    if channels == 1: planes = planes * 3
+    stretched = []
+    for plane in planes[:3]:
+        low, high = _percentiles(plane, .50, .999)
+        span = max(1e-9, high - low)
+        stretched.append(bytes(min(255, round(255 * math.asinh(max(0, value - low) / span * 10) / math.asinh(10)))
+                               for value in plane))
+    _write_rgb_png(output_path, out_width, out_height, stretched)
+    luminance_flat = [sum(plane[index] for plane in planes[:3]) / 3
+                      for index in range(out_width * out_height)]
+    luminance = [luminance_flat[y * out_width:(y + 1) * out_width]
+                 for y in range(out_height)]
+    quality = frame_quality(luminance)
+    sources = detect_sources(luminance, sigma=6, max_sources=200)
+    trails = sum(source["elongation"] >= 2.5 for source in sources)
+    return {"path":str(output_path), "width":out_width, "height":out_height,
+            "source_width":width, "source_height":height, "channels":channels,
+            "analysis":{"background":round(quality["background"], 3),
+                        "noise":round(quality["noise"], 3),
+                        "saturation_fraction":round(quality["saturation_fraction"], 6),
+                        "usable":quality["usable"], "sources":len(sources),
+                        "trail_candidates":trails}}
+
+def sample_fits(path, max_width=720, max_height=720):
+    """Read a display-sized, vertically oriented sample of a planar FITS."""
     info = inspect_fits(path)
     width, height, channels = info["width"], info["height"], info["channels"]
     scale = max(width / max_width, height / max_height, 1)
@@ -91,42 +120,86 @@ def render_fits_preview(path, output_path, max_width=720, max_height=720):
                     source.seek(offset)
                     value = struct.unpack(fmt, source.read(size))[0] * bscale + bzero
                     planes[channel].append(float(value))
-    if channels == 1: planes = planes * 3
-    stretched = []
-    for plane in planes[:3]:
-        ordered = sorted(plane)
-        low = ordered[int((len(ordered) - 1) * .50)]
-        high = ordered[int((len(ordered) - 1) * .999)]
-        span = max(1e-9, high - low)
-        stretched.append(bytes(min(255, round(255 * math.asinh(max(0, value - low) / span * 10) / math.asinh(10)))
-                               for value in plane))
+    return {"info":info, "width":out_width, "height":out_height,
+            "scale":scale, "planes":planes}
+
+def _percentiles(values, low_fraction, high_fraction):
+    ordered = sorted(values)
+    last = len(ordered) - 1
+    return ordered[int(last * low_fraction)], ordered[int(last * high_fraction)]
+
+def _write_rgb_png(output_path, width, height, planes):
     rows = bytearray()
-    for y in range(out_height):
+    for y in range(height):
         rows.append(0)
-        start = y * out_width
-        for x in range(out_width):
+        start = y * width
+        for x in range(width):
             index = start + x
-            rows.extend((stretched[0][index], stretched[1][index], stretched[2][index]))
+            rows.extend((planes[0][index], planes[1][index], planes[2][index]))
     def chunk(kind, payload):
         return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
     png = (b"\x89PNG\r\n\x1a\n" +
-           chunk(b"IHDR", struct.pack(">IIBBBBB", out_width, out_height, 8, 2, 0, 0, 0)) +
+           chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
            chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b""))
+    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     Path(output_path).write_bytes(png)
-    luminance_flat = [sum(plane[index] for plane in planes[:3]) / 3
-                      for index in range(out_width * out_height)]
-    luminance = [luminance_flat[y * out_width:(y + 1) * out_width]
-                 for y in range(out_height)]
-    quality = frame_quality(luminance)
-    sources = detect_sources(luminance, sigma=6, max_sources=200)
-    trails = sum(source["elongation"] >= 2.5 for source in sources)
-    return {"path":str(output_path), "width":out_width, "height":out_height,
-            "source_width":width, "source_height":height, "channels":channels,
-            "analysis":{"background":round(quality["background"], 3),
-                        "noise":round(quality["noise"], 3),
-                        "saturation_fraction":round(quality["saturation_fraction"], 6),
-                        "usable":quality["usable"], "sources":len(sources),
-                        "trail_candidates":trails}}
+
+def render_fits_difference(science_path, reference_path, output_path,
+                           max_width=720, max_height=720):
+    """WCS-align two Seestar FITS samples and render a signed difference PNG."""
+    science = sample_fits(science_path, max_width, max_height)
+    reference = sample_fits(reference_path, max_width, max_height)
+    if (science["info"]["width"], science["info"]["height"]) != (
+            reference["info"]["width"], reference["info"]["height"]):
+        raise ValueError("science and reference FITS dimensions differ")
+    if (science["width"], science["height"]) != (reference["width"], reference["height"]):
+        raise ValueError("science and reference samples differ")
+    sh, rh = science["info"]["header"], reference["info"]["header"]
+    required = ("CRPIX1", "CRPIX2", "CRVAL1", "CRVAL2", "CD1_1", "CD1_2", "CD2_1", "CD2_2")
+    if any(sh.get(key) is None or rh.get(key) is None for key in required):
+        raise ValueError("both FITS images require linear WCS headers")
+    # Same-camera Seestar stacks have matching scale/rotation; CRPIX plus the
+    # small CRVAL delta gives the display-grid translation.
+    det = rh["CD1_1"] * rh["CD2_2"] - rh["CD1_2"] * rh["CD2_1"]
+    world_x = sh["CRVAL1"] - rh["CRVAL1"]
+    world_y = sh["CRVAL2"] - rh["CRVAL2"]
+    ref_dx = (rh["CD2_2"] * world_x - rh["CD1_2"] * world_y) / det
+    ref_dy = (-rh["CD2_1"] * world_x + rh["CD1_1"] * world_y) / det
+    full_dx = rh["CRPIX1"] + ref_dx - sh["CRPIX1"]
+    full_dy = rh["CRPIX2"] + ref_dy - sh["CRPIX2"]
+    dx, dy = full_dx / science["scale"], -full_dy / science["scale"]
+    width, height = science["width"], science["height"]
+    science_planes = science["planes"] if len(science["planes"]) == 3 else science["planes"] * 3
+    reference_planes = reference["planes"] if len(reference["planes"]) == 3 else reference["planes"] * 3
+    channel_diffs, valid = [[] for _ in range(3)], []
+    for y in range(height):
+        for x in range(width):
+            rx, ry = round(x + dx), round(y + dy)
+            ok = 0 <= rx < width and 0 <= ry < height
+            valid.append(ok)
+            for channel in range(3):
+                channel_diffs[channel].append(
+                    science_planes[channel][y * width + x] -
+                    reference_planes[channel][ry * width + rx] if ok else 0)
+    # Remove per-channel sky offsets, then use a symmetric robust stretch.
+    centered = []
+    for plane in channel_diffs:
+        background = statistics.median(v for v, ok in zip(plane, valid) if ok)
+        centered.append([v - background if ok else 0 for v, ok in zip(plane, valid)])
+    luminance = [sum(plane[i] for plane in centered) / 3 for i in range(width * height)]
+    valid_abs = sorted(abs(v) for v, ok in zip(luminance, valid) if ok)
+    stretch = max(1e-9, valid_abs[int((len(valid_abs) - 1) * .995)])
+    red = bytes(min(255, round(max(0, v) / stretch * 255)) for v in luminance)
+    blue = bytes(min(255, round(max(0, -v) / stretch * 255)) for v in luminance)
+    green = bytes(min(255, round(abs(v) / stretch * 110)) for v in luminance)
+    _write_rgb_png(output_path, width, height, (red, green, blue))
+    rows = [luminance[y * width:(y + 1) * width] for y in range(height)]
+    sources = detect_sources(rows, sigma=6, max_sources=200)
+    return {"path":str(output_path), "width":width, "height":height,
+            "offset_x":round(full_dx, 3), "offset_y":round(full_dy, 3),
+            "valid_fraction":round(sum(valid) / len(valid), 4),
+            "residual_noise":round(frame_quality(rows)["noise"], 3),
+            "candidates":len(sources), "sources":sources[:20]}
 
 def frame_quality(pixels):
     flat = [float(v) for row in pixels for v in row if math.isfinite(v)]

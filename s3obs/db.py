@@ -36,6 +36,13 @@ CREATE TABLE IF NOT EXISTS captures (
  channels INTEGER NOT NULL, bitpix INTEGER NOT NULL, captured_at TEXT NOT NULL,
  header TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS comparisons (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ science_capture_id INTEGER NOT NULL REFERENCES captures(id),
+ reference_capture_id INTEGER NOT NULL REFERENCES captures(id),
+ preview_path TEXT NOT NULL, created_at TEXT NOT NULL, metrics TEXT NOT NULL,
+ UNIQUE(science_capture_id, reference_capture_id)
+);
 """
 
 class Store:
