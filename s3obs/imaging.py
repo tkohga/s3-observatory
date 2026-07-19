@@ -194,12 +194,90 @@ def render_fits_difference(science_path, reference_path, output_path,
     green = bytes(min(255, round(abs(v) / stretch * 110)) for v in luminance)
     _write_rgb_png(output_path, width, height, (red, green, blue))
     rows = [luminance[y * width:(y + 1) * width] for y in range(height)]
-    sources = detect_sources(rows, sigma=6, max_sources=200)
+    components = classify_residuals(rows, sigma=8)
+    summary = {}
+    for component in components:
+        kind = component["classification"]
+        summary[kind] = summary.get(kind, 0) + 1
+    point_sources = [item for item in components
+                     if item["classification"] == "point_source"]
+    stack_count = int(sh.get("STACKCNT", 1))
+    review_eligible = stack_count >= 3
+    candidates = point_sources if review_eligible else []
     return {"path":str(output_path), "width":width, "height":height,
             "offset_x":round(full_dx, 3), "offset_y":round(full_dy, 3),
             "valid_fraction":round(sum(valid) / len(valid), 4),
             "residual_noise":round(frame_quality(rows)["noise"], 3),
-            "candidates":len(sources), "sources":sources[:20]}
+            "stack_count":stack_count, "review_eligible":review_eligible,
+            "point_residuals":len(point_sources), "candidates":len(candidates),
+            "classification_counts":summary, "sources":candidates[:20],
+            "residuals":components[:100]}
+
+def classify_residuals(difference, sigma=8.0, max_components=1000):
+    """Classify connected difference residuals by polarity and morphology."""
+    quality = frame_quality(difference)
+    background, noise = quality["background"], quality["noise"]
+    height, width = len(difference), len(difference[0])
+    components = []
+    for polarity in (1, -1):
+        active = {(x, y) for y, row in enumerate(difference) for x, value in enumerate(row)
+                  if polarity * (value - background) >= sigma * noise}
+        while active and len(components) < max_components:
+            seed = active.pop()
+            stack, pixels = [seed], [seed]
+            while stack:
+                x, y = stack.pop()
+                for yy in range(max(0, y - 1), min(height, y + 2)):
+                    for xx in range(max(0, x - 1), min(width, x + 2)):
+                        point = (xx, yy)
+                        if point in active:
+                            active.remove(point); stack.append(point); pixels.append(point)
+            weights = [max(noise, polarity * (difference[y][x] - background))
+                       for x, y in pixels]
+            flux = sum(weights)
+            cx = sum(x * weight for (x, _), weight in zip(pixels, weights)) / flux
+            cy = sum(y * weight for (_, y), weight in zip(pixels, weights)) / flux
+            var_x = sum((x - cx) ** 2 * weight for (x, _), weight in zip(pixels, weights)) / flux
+            var_y = sum((y - cy) ** 2 * weight for (_, y), weight in zip(pixels, weights)) / flux
+            cov = sum((x - cx) * (y - cy) * weight
+                      for (x, y), weight in zip(pixels, weights)) / flux
+            variance = (var_x + var_y) / 2
+            root = math.sqrt(max(0, ((var_x - var_y) / 2) ** 2 + cov ** 2))
+            major, minor = variance + root, max(variance - root, .04)
+            elongation = math.sqrt(max(major, 0) / minor)
+            xs, ys = [p[0] for p in pixels], [p[1] for p in pixels]
+            length = max(max(xs) - min(xs) + 1, max(ys) - min(ys) + 1)
+            area = len(pixels)
+            if area == 1:
+                classification = "single_pixel"
+            elif elongation >= 3.5 and length >= 6:
+                classification = "linear_artifact"
+            elif area <= 45 and elongation < 2.8 and length <= 9:
+                classification = "point_source"
+            else:
+                classification = "extended_residual"
+            components.append({
+                "x":round(cx, 3), "y":round(cy, 3), "polarity":polarity,
+                "area":area, "length":length, "elongation":round(elongation, 2),
+                "snr":round(max(weights) / noise, 2),
+                "classification":classification})
+    # Adjacent positive/negative blobs are the characteristic dipoles left by
+    # sub-pixel star-registration errors, not new astronomical sources.
+    positives = [c for c in components if c["polarity"] == 1]
+    negatives = [c for c in components if c["polarity"] == -1]
+    for positive in positives:
+        matches = [(math.hypot(positive["x"] - negative["x"],
+                              positive["y"] - negative["y"]), negative)
+                   for negative in negatives]
+        if matches:
+            distance, negative = min(matches, key=lambda item:item[0])
+            if distance <= 4 and .2 <= positive["area"] / negative["area"] <= 5:
+                positive["classification"] = "subtraction_residual"
+                negative["classification"] = "subtraction_residual"
+    order = {"point_source":0, "linear_artifact":1, "subtraction_residual":2,
+             "extended_residual":3, "single_pixel":4}
+    return sorted(components, key=lambda item:(order[item["classification"]],
+                                               -item["snr"], -item["area"]))
 
 def frame_quality(pixels):
     flat = [float(v) for row in pixels for v in row if math.isfinite(v)]

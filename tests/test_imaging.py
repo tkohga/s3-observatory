@@ -2,7 +2,7 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
-from s3obs.imaging import (analyze_pair, associate_sources, frame_quality,
+from s3obs.imaging import (analyze_pair, associate_sources, classify_residuals, frame_quality,
                            inspect_fits, read_fits, render_fits_difference,
                            render_fits_preview, subtract)
 
@@ -97,7 +97,25 @@ class ImagingTests(unittest.TestCase):
             reference.write_bytes(fits16_wcs(8, 8, ref, 4))
             result = render_fits_difference(science, reference, preview, 8, 8)
             self.assertAlmostEqual(result["offset_x"], -1)
+            self.assertFalse(result["review_eligible"])
+            self.assertEqual(result["candidates"], 0)
             self.assertTrue(preview.read_bytes().startswith(b"\x89PNG"))
+
+    def test_classifies_point_trail_noise_and_registration_dipole(self):
+        image = [[0.0 for _ in range(30)] for _ in range(30)]
+        for y, row in enumerate(((8, 16, 8), (16, 40, 16), (8, 16, 8)), 3):
+            for x, value in enumerate(row, 3): image[y][x] = value
+        for x in range(8, 24): image[15][x] = 30
+        image[25][25] = 20
+        for y in range(20, 22):
+            for x in range(4, 6): image[y][x] = 25
+            for x in range(7, 9): image[y][x] = -25
+        kinds = [item["classification"] for item in
+                 classify_residuals(image, sigma=5)]
+        self.assertIn("point_source", kinds)
+        self.assertIn("linear_artifact", kinds)
+        self.assertIn("single_pixel", kinds)
+        self.assertIn("subtraction_residual", kinds)
 
     def test_associates_persistent_source_and_rejects_single_frame(self):
         frames = [[self.source(10,10)], [self.source(10.1,10)], [],
