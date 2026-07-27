@@ -1,5 +1,7 @@
 import json
 import os
+import csv
+import io
 from datetime import datetime, timezone
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -55,6 +57,7 @@ class HttpClient:
 class CatalogSync:
     VSX_URL="https://www.aavso.org/vsx/index.php"
     TNS_URL="https://www.wis-tns.org/api/get"
+    APASS_URL="https://vizier.cds.unistra.fr/viz-bin/asu-tsv"
     def __init__(self,store,http=None): self.store,self.http=store,http or HttpClient()
 
     def status(self):
@@ -86,10 +89,12 @@ class CatalogSync:
     def run(self,source,ra,dec,radius_arcmin=15):
         ra,dec,radius_arcmin=float(ra),float(dec),float(radius_arcmin)
         if not 0<=ra<360 or not -90<=dec<=90 or not .1<=radius_arcmin<=120: raise ValueError("同期範囲が不正です")
-        if source not in {"vsx","tns"}: raise ValueError("未対応の同期元です")
+        if source not in {"vsx","tns","apass"}: raise ValueError("未対応の同期元です")
         sync_id=self.store.execute("INSERT INTO catalog_syncs(source,status,started_at) VALUES(?,'running',?)",(source,utcnow()))
         try:
-            imported=self._vsx(ra,dec,radius_arcmin) if source=="vsx" else self._tns(ra,dec,radius_arcmin)
+            if source=="vsx": imported=self._vsx(ra,dec,radius_arcmin)
+            elif source=="tns": imported=self._tns(ra,dec,radius_arcmin)
+            else: imported=self._apass(ra,dec,radius_arcmin)
             self.store.execute("UPDATE catalog_syncs SET status='completed',finished_at=?,imported=? WHERE id=?",(utcnow(),imported,sync_id))
             return {"sync_id":sync_id,"source":source,"imported":imported}
         except Exception as exc:
@@ -105,6 +110,31 @@ class CatalogSync:
             if not name or obj_ra is None or obj_dec is None: continue
             catalog.upsert({"name":name,"kind":"variable_star","ra":obj_ra,"dec":obj_dec,
                             "match_radius_arcsec":5,"source":"AAVSO VSX"}); imported+=1
+        return imported
+
+    def _apass(self,ra,dec,radius_arcmin):
+        query=urlencode({"-source":"II/336/apass9","-c":f"{ra} {dec}",
+            "-c.rm":radius_arcmin,"-out":"RAJ2000,DEJ2000,Vmag,e_Vmag,Bmag,e_Bmag",
+            "-out.max":100,"-sort":"_r","Vmag":"10..16"})
+        text=self.http.request(self.APASS_URL+"?"+query).decode("utf-8","replace")
+        lines=[line for line in text.splitlines() if line and not line.startswith("#")]
+        try: header_index=next(index for index,line in enumerate(lines) if line.startswith("RAJ2000\t"))
+        except StopIteration as exc: raise ValueError("APASS応答に比較星テーブルがありません") from exc
+        rows=csv.DictReader(io.StringIO("\n".join([lines[header_index]]+lines[header_index+3:])),delimiter="\t")
+        catalog=Catalog(self.store); imported=0
+        for row in rows:
+            try:
+                obj_ra,obj_dec=float(row["RAJ2000"]),float(row["DEJ2000"])
+                vmag,error=float(row["Vmag"]),float(row["e_Vmag"])
+                bmag=float(row["Bmag"])
+            except (KeyError,TypeError,ValueError): continue
+            color=bmag-vmag
+            if not 0<error<=.1 or not .2<=color<=1.5: continue
+            name=f"APASS J{obj_ra:.6f}{obj_dec:+.6f}"
+            catalog.upsert({"name":name,"kind":"reference_star","ra":obj_ra,"dec":obj_dec,
+                "match_radius_arcsec":3,"source":"APASS DR9 / CDS VizieR",
+                "catalog_magnitude":vmag,"photometric_band":"V"})
+            imported+=1
         return imported
 
     def _tns(self,ra,dec,radius_arcmin):

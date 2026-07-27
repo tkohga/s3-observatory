@@ -39,7 +39,16 @@ class Catalog:
             ra,dec,radius = float(validated["ra"]),float(validated["dec"]),float(validated.get("match_radius_arcsec",30))
         except (KeyError,TypeError,ValueError) as exc: raise ValueError("既知天体データが不正です") from exc
         if kind not in self.ALLOWED_KINDS or not 0<=ra<360 or not -90<=dec<=90 or not .1<=radius<=3600: raise ValueError("座標または照合半径が不正です")
-        self.store.execute("UPDATE known_objects SET ra=?,dec=?,match_radius_arcsec=? WHERE id=?",(ra,dec,radius,existing[0]["id"]))
+        magnitude=value.get("catalog_magnitude"); band=value.get("photometric_band")
+        if kind=="reference_star":
+            try: magnitude=float(magnitude)
+            except (TypeError,ValueError) as exc: raise ValueError("比較星にはカタログ等級が必要です") from exc
+            band=str(band or "").strip().upper()
+            if not -5<=magnitude<=30 or not band or len(band)>20:
+                raise ValueError("比較星の等級または測光バンドが不正です")
+        self.store.execute("""UPDATE known_objects SET ra=?,dec=?,match_radius_arcsec=?,
+            catalog_magnitude=?,photometric_band=? WHERE id=?""",
+            (ra,dec,radius,magnitude,band,existing[0]["id"]))
         return existing[0]["id"]
 
     def reference_stars(self):

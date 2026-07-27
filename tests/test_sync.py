@@ -2,7 +2,7 @@ import json
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from s3obs.db import Store
 from s3obs.sync import CatalogSync, parse_angle
 
@@ -23,6 +23,23 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(sync.run("vsx",10,-2,5)["imported"],1)
         sync.run("vsx",10,-2,5)
         self.assertEqual(self.store.all("SELECT COUNT(*) count FROM known_objects")[0]["count"],1)
+
+    def test_apass_sync_imports_only_reliable_moderate_color_v_stars(self):
+        response=b"""# VizieR\nRAJ2000\tDEJ2000\tVmag\te_Vmag\tBmag\te_Bmag
+deg\tdeg\tmag\tmag\tmag\tmag
+----------\t----------\t------\t------\t------\t------
+210.802242\t+54.348799\t13.641\t0.049\t14.369\t0.025
+210.810710\t+54.370307\t12.855\t0.150\t13.356\t0.006
+210.792353\t+54.397048\t15.463\t0.008\t17.463\t0.026
+"""
+        http=MagicMock(); http.request.return_value=response
+        result=CatalogSync(self.store,http).run("apass",210.8,54.3,15)
+        self.assertEqual(result["imported"],1)
+        star=self.store.all("SELECT * FROM known_objects")[0]
+        self.assertEqual(star["kind"],"reference_star")
+        self.assertEqual(star["catalog_magnitude"],13.641)
+        self.assertEqual(star["photometric_band"],"V")
+        self.assertIn("-source=II%2F336%2Fapass9",http.request.call_args.args[0])
         self.assertEqual(self.store.all("SELECT status FROM catalog_syncs ORDER BY id DESC")[0]["status"],"completed")
 
     @patch.dict(os.environ,{"TNS_API_KEY":"secret","TNS_BOT_ID":"42","TNS_BOT_NAME":"s3obs"})
