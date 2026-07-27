@@ -254,6 +254,25 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"3個以上"):
             self.obs.calibrate_photometry(candidate["id"])
 
+    @patch("s3obs.pipeline.CatalogSync")
+    def test_auto_photometry_uses_linked_fits_wcs_and_runs_calibration(self, sync_class):
+        science_id=self.add_capture(7,"Field"); reference_id=self.add_capture(20,"Field")
+        self.store.execute("UPDATE captures SET header=? WHERE id=?",(json.dumps({
+            "CRVAL1":111.2,"CRVAL2":-22.3,"NAXIS1":1000,"NAXIS2":500,
+            "CD1_1":-.001,"CD1_2":0,"CD2_1":0,"CD2_2":.001}),science_id))
+        self.obs.residual_tracks=MagicMock(return_value=[{
+            "reference_capture_id":reference_id,"persistent":True,"ra":111.3,"dec":-22.2,
+            "observations":2,"max_snr":12,"capture_ids":[science_id],"detections":[]}])
+        candidate=self.obs.promote_track(reference_id,111.3,-22.2)
+        sync_class.return_value.run.return_value={"imported":12}
+        self.obs.calibrate_photometry=MagicMock(return_value={"calibrated_magnitude":14.2,
+            "uncertainty_magnitude":.08,"photometric_band":"V","calibrated":True})
+        result=self.obs.auto_photometry(candidate["id"])
+        args=sync_class.return_value.run.call_args.args
+        self.assertEqual(args[:3],("apass",111.2,-22.3))
+        self.assertAlmostEqual(args[3],33.54,places=2)
+        self.assertEqual(result["reference_stars_imported"],12)
+
     @patch("s3obs.pipeline.render_fits_preview")
     @patch("s3obs.pipeline.inspect_fits")
     def test_import_last_image_downloads_previews_and_records(self, inspect, render):

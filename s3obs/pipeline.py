@@ -4,10 +4,12 @@ import threading
 import time
 import uuid
 import statistics
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from .alp import AlpClient, AlpError
 from .catalog import Catalog
+from .sync import CatalogSync
 from .imaging import (analyze_pair, associate_sources, inspect_fits,
                       aperture_photometry_rgb, associate_sky_residuals, render_fits_difference,
                       render_fits_preview)
@@ -446,6 +448,34 @@ class Observatory:
         return {"candidate_id":candidate_id,"calibrated_magnitude":round(magnitude,5),
                 "uncertainty_magnitude":round(uncertainty,5),"photometric_band":next(iter(bands)),
                 "measurements":calibrated,"calibrated":True,"reportable":True}
+
+    def auto_photometry(self, candidate_id):
+        """Fetch APASS reference stars from the linked FITS field and calibrate in one step."""
+        candidate=self.store.candidate(candidate_id)
+        if not candidate: raise KeyError(candidate_id)
+        try: capture_ids=[int(value) for value in json.loads(candidate.get("image_after") or "[]")]
+        except (TypeError,ValueError,json.JSONDecodeError) as exc:
+            raise ValueError("自動測光には候補へ関連付けられた撮影FITSが必要です") from exc
+        if not capture_ids: raise ValueError("自動測光には候補へ関連付けられた撮影FITSが必要です")
+        capture=self.store.all("SELECT header FROM captures WHERE id=?",(capture_ids[0],))
+        if not capture: raise ValueError("関連付けられた撮影FITSが見つかりません")
+        try: header=json.loads(capture[0]["header"])
+        except (TypeError,json.JSONDecodeError): header={}
+        ra=float(header.get("CRVAL1",candidate["ra"]))%360
+        dec=float(header.get("CRVAL2",candidate["dec"]))
+        radius_arcmin=30
+        try:
+            width,height=float(header["NAXIS1"]),float(header["NAXIS2"])
+            scale_x=math.hypot(float(header["CD1_1"]),float(header["CD2_1"]))
+            scale_y=math.hypot(float(header["CD1_2"]),float(header["CD2_2"]))
+            radius_arcmin=max(5,min(60,.5*math.hypot(width*scale_x,height*scale_y)*60))
+        except (KeyError,TypeError,ValueError): pass
+        sync=CatalogSync(self.store).run("apass",ra,dec,radius_arcmin)
+        result=self.calibrate_photometry(candidate_id)
+        result["reference_stars_imported"]=sync["imported"]
+        result["catalog_center"]={"ra":round(ra,6),"dec":round(dec,6),
+                                  "radius_arcmin":round(radius_arcmin,2)}
+        return result
 
     def record_report_metadata(self, candidate_id, value):
         candidate=self.store.candidate(candidate_id)

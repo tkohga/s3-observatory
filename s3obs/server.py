@@ -173,6 +173,11 @@ class Handler(BaseHTTPRequestHandler):
             cid=path.split("/")[3]
             try: return self.send_json(observatory.calibrate_photometry(cid))
             except (ValueError,KeyError) as e: return self.send_json({"error":str(e)},400)
+        if path.startswith("/api/candidates/") and path.endswith("/auto-photometry"):
+            cid=path.split("/")[3]
+            try: return self.send_json(observatory.auto_photometry(cid))
+            except (ValueError,KeyError) as e: return self.send_json({"error":str(e)},400)
+            except Exception as e: return self.send_json({"error":f"APASS比較星の取得に失敗しました: {e}"},502)
         if path.startswith("/api/candidates/") and path.endswith("/report-metadata"):
             cid=path.split("/")[3]
             try: return self.send_json(observatory.record_report_metadata(cid,self.body()))
