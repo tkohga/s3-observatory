@@ -9,6 +9,7 @@ import statistics
 import struct
 import zlib
 from pathlib import Path
+from .astrometry import sky_to_pixel
 
 FITS_BLOCK = 2880
 
@@ -122,6 +123,51 @@ def sample_fits(path, max_width=720, max_height=720):
                     planes[channel].append(float(value))
     return {"info":info, "width":out_width, "height":out_height,
             "scale":scale, "planes":planes}
+
+def aperture_photometry_rgb(path, ra, dec, aperture_radius=6,
+                            annulus_inner=10, annulus_outer=15):
+    """Measure uncalibrated green-channel aperture photometry at a sky position."""
+    info=inspect_fits(path)
+    if info["channels"]!=3: raise ValueError("green-channel photometry requires an RGB FITS")
+    if not 1<=aperture_radius<annulus_inner<annulus_outer<=50:
+        raise ValueError("invalid aperture or annulus radii")
+    x,y=sky_to_pixel(info["header"],ra,dec)
+    width,height=info["width"],info["height"]
+    margin=annulus_outer+1
+    if x<margin or y<margin or x>=width-margin or y>=height-margin:
+        raise ValueError("photometry aperture falls outside the FITS image")
+    formats={8:(">B",1),16:(">h",2),32:(">i",4),-32:(">f",4),-64:(">d",8)}
+    fmt,size=formats[info["bitpix"]]
+    scale=float(info["header"].get("BSCALE",1)); zero=float(info["header"].get("BZERO",0))
+    aperture,sky=[],[]
+    xmin,xmax=math.floor(x-annulus_outer),math.ceil(x+annulus_outer)
+    ymin,ymax=math.floor(y-annulus_outer),math.ceil(y+annulus_outer)
+    plane_offset=width*height*size
+    with Path(path).open("rb") as source:
+        for py in range(ymin,ymax+1):
+            for px in range(xmin,xmax+1):
+                radius=math.hypot(px-x,py-y)
+                if radius>annulus_outer or aperture_radius<radius<annulus_inner: continue
+                offset=info["data_offset"]+plane_offset+(py*width+px)*size
+                source.seek(offset); raw=source.read(size)
+                if len(raw)!=size: raise ValueError("truncated FITS pixel data")
+                value=struct.unpack(fmt,raw)[0]*scale+zero
+                if radius<=aperture_radius: aperture.append(float(value))
+                elif radius>=annulus_inner: sky.append(float(value))
+    if not aperture or len(sky)<20: raise ValueError("insufficient photometry pixels")
+    background=statistics.median(sky)
+    mad=statistics.median(abs(value-background) for value in sky)
+    noise=max(1e-9,1.4826*mad)
+    flux=sum(value-background for value in aperture)
+    if flux<=0: raise ValueError("background-subtracted aperture flux is not positive")
+    exptime=max(1e-9,float(info["header"].get("EXPTIME",info["header"].get("EXPOSURE",1))))
+    snr=flux/math.sqrt(max(flux,0)+len(aperture)*noise*noise)
+    return {"channel":"green","x":round(x,3),"y":round(y,3),
+            "aperture_radius":aperture_radius,"annulus_inner":annulus_inner,
+            "annulus_outer":annulus_outer,"background":round(background,4),
+            "background_noise":round(noise,4),"net_flux":round(flux,4),
+            "snr":round(snr,3),"instrumental_magnitude":round(-2.5*math.log10(flux/exptime),5),
+            "exposure_seconds":exptime,"calibrated":False}
 
 def _percentiles(values, low_fraction, high_fraction):
     ordered = sorted(values)

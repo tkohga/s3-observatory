@@ -1,6 +1,6 @@
 import tempfile
 import unittest
-from s3obs.astrometry import pixel_to_sky
+from s3obs.astrometry import pixel_to_sky, sky_to_pixel
 from s3obs.catalog import Catalog, angular_distance_arcsec
 from s3obs.db import Store
 
@@ -16,6 +16,8 @@ class AstrometryCatalogTests(unittest.TestCase):
         self.assertAlmostEqual(center_ra,210); self.assertAlmostEqual(center_dec,54)
         ra,dec=pixel_to_sky(header,16,15)
         self.assertLess(ra,210); self.assertAlmostEqual(dec,54,places=4)
+        x,y=sky_to_pixel(header,ra,dec)
+        self.assertAlmostEqual(x,16,places=5); self.assertAlmostEqual(y,15,places=5)
 
     def test_wcs_requires_complete_scale(self):
         with self.assertRaises(ValueError): pixel_to_sky({"CRPIX1":1},0,0)

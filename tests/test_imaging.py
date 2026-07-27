@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from s3obs.imaging import (analyze_pair, associate_sky_residuals, associate_sources,
-                           classify_residuals, frame_quality,
+                           aperture_photometry_rgb, classify_residuals, frame_quality,
                            inspect_fits, read_fits, render_fits_difference,
                            render_fits_preview, subtract)
 
@@ -68,6 +68,29 @@ class ImagingTests(unittest.TestCase):
             self.assertTrue(preview.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
             with self.assertRaisesRegex(ValueError, "RGB FITS"):
                 read_fits(path)
+
+    def test_green_channel_aperture_photometry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"phot.fit"; width=height=41
+            planes=[]
+            for channel in range(3):
+                plane=[1000]*(width*height)
+                if channel==1:
+                    for y in range(18,23):
+                        for x in range(18,23): plane[y*width+x]+=500
+                planes.extend(plane)
+            header=(card("SIMPLE","T")+card("BITPIX",16)+card("NAXIS",3)+
+                    card("NAXIS1",width)+card("NAXIS2",height)+card("NAXIS3",3)+
+                    card("BZERO",32768)+card("CRPIX1",21)+card("CRPIX2",21)+card("CRVAL1",100.0)+
+                 card("CRVAL2",-20.0)+card("CD1_1",-0.001)+card("CD1_2",0.0)+
+                 card("CD2_1",0.0)+card("CD2_2",0.001)+card("EXPTIME",10)+card("END"))
+            header+=b" "*((2880-len(header)%2880)%2880)
+            pixels=b"".join(struct.pack(">h",value-32768) for value in planes)
+            path.write_bytes(header+pixels)
+            result=aperture_photometry_rgb(path,100,-20,4,7,10)
+            self.assertFalse(result["calibrated"])
+            self.assertGreater(result["net_flux"],10000)
+            self.assertAlmostEqual(result["x"],20,places=2)
 
     def test_detects_new_point_source(self):
         reference = [[100 + (x+y)%3 for x in range(15)] for y in range(15)]
