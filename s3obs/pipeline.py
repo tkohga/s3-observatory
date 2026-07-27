@@ -11,7 +11,8 @@ from .alp import AlpClient, AlpError
 from .catalog import Catalog
 from .sync import CatalogSync
 from .imaging import (analyze_pair, associate_sources, inspect_fits,
-                      aperture_photometry_rgb, associate_sky_residuals, render_fits_difference,
+                      aperture_photometry_rgb, limiting_magnitude_rgb,
+                      associate_sky_residuals, render_fits_difference,
                       render_fits_preview)
 
 def utcnow(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -487,6 +488,21 @@ class Observatory:
         except (KeyError,TypeError,ValueError): pass
         sync=CatalogSync(self.store).run("apass",ra,dec,radius_arcmin)
         result=self.calibrate_photometry(candidate_id)
+        try: reference_id=int(candidate.get("image_before"))
+        except (TypeError,ValueError): reference_id=None
+        if reference_id:
+            reference=self.store.all("SELECT local_path,captured_at FROM captures WHERE id=?",(reference_id,))
+            if reference and Path(reference[0]["local_path"]).is_file():
+                zero_point=statistics.median(item["zero_point"] for item in result["measurements"])
+                nondetection=limiting_magnitude_rgb(reference[0]["local_path"],candidate["ra"],candidate["dec"],zero_point)
+                nondetection.update({"capture_id":reference_id,"observed_at":reference[0]["captured_at"],
+                                     "method":"5sigma_local_background"})
+                self.store.execute("""INSERT INTO nondetection_measurements
+                    (candidate_id,capture_id,measured_at,result) VALUES(?,?,?,?)
+                    ON CONFLICT(candidate_id) DO UPDATE SET capture_id=excluded.capture_id,
+                    measured_at=excluded.measured_at,result=excluded.result""",
+                    (candidate_id,reference_id,utcnow(),json.dumps(nondetection)))
+                result["reference_nondetection"]=nondetection
         result["reference_stars_imported"]=sync["imported"]
         result["catalog_center"]={"ra":round(ra,6),"dec":round(dec,6),
                                   "radius_arcmin":round(radius_arcmin,2)}
@@ -541,7 +557,16 @@ class Observatory:
         tns_checked=bool(latest_tns and latest_tns[0]["status"]=="completed")
         metadata_rows=self.store.all("SELECT data,updated_at FROM tns_report_metadata WHERE candidate_id=?",(candidate_id,))
         metadata=json.loads(metadata_rows[0]["data"]) if metadata_rows else {}
-        nondetection_ready=bool(metadata.get("archival_info") or
+        nondetection_rows=self.store.all("SELECT result FROM nondetection_measurements WHERE candidate_id=?",(candidate_id,))
+        automatic_nondetection=json.loads(nondetection_rows[0]["result"]) if nondetection_rows else None
+        automatic_nondetection_ready=False
+        if automatic_nondetection:
+            try:
+                reference_dt=datetime.fromisoformat(str(automatic_nondetection["observed_at"]).replace("Z","+00:00"))
+                candidate_dt=datetime.fromisoformat(c["detected_at"].replace("Z","+00:00"))
+                automatic_nondetection_ready=(reference_dt.tzinfo is not None and reference_dt<candidate_dt)
+            except (KeyError,TypeError,ValueError): pass
+        nondetection_ready=bool(automatic_nondetection_ready or metadata.get("archival_info") or
             (metadata.get("last_nondetection_datetime_utc") and metadata.get("limiting_magnitude") is not None))
         other_selected=any(metadata.get(key)==0 for key in ("filter_id","telescope_id","instrument_id"))
         measurement_rows=self.store.all("""SELECT photometry_measurements.capture_id,
@@ -590,6 +615,8 @@ class Observatory:
                 "discovery_mag_error":photometry["uncertainty_magnitude"],
                 "filter":photometry["band"] or "Seestar RGB (unfiltered-equivalent)",
                 "photometry":photometry,
+                "last_nondetection":automatic_nondetection,
+                "last_nondetection_time_valid":automatic_nondetection_ready,
                 "remarks":"DRAFT — verify astrometry, photometric system, MPC/TNS cross-match, and non-detection before submission.",
                 "metadata":metadata,
                 "preflight":{"ready":blockers==0,"blocking_count":blockers,"checks":checks},

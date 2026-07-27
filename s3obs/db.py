@@ -59,6 +59,12 @@ CREATE TABLE IF NOT EXISTS photometry_measurements (
  measured_at TEXT NOT NULL, result TEXT NOT NULL,
  UNIQUE(candidate_id,capture_id)
 );
+CREATE TABLE IF NOT EXISTS nondetection_measurements (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ candidate_id TEXT NOT NULL UNIQUE REFERENCES candidates(id),
+ capture_id INTEGER NOT NULL REFERENCES captures(id),
+ measured_at TEXT NOT NULL, result TEXT NOT NULL
+);
 """
 
 class Store:

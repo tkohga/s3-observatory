@@ -169,6 +169,41 @@ def aperture_photometry_rgb(path, ra, dec, aperture_radius=6,
             "snr":round(snr,3),"instrumental_magnitude":round(-2.5*math.log10(flux/exptime),5),
             "exposure_seconds":exptime,"calibrated":False}
 
+def limiting_magnitude_rgb(path, ra, dec, zero_point, sigma=5,
+                           aperture_radius=6, annulus_inner=10, annulus_outer=15):
+    """Estimate a green-channel point-source limit from local background noise."""
+    if not 3<=sigma<=10: raise ValueError("limiting magnitude sigma must be 3 to 10")
+    info=inspect_fits(path)
+    if info["channels"]!=3: raise ValueError("green-channel limiting magnitude requires an RGB FITS")
+    x,y=sky_to_pixel(info["header"],ra,dec); width,height=info["width"],info["height"]
+    if x<annulus_outer+1 or y<annulus_outer+1 or x>=width-annulus_outer-1 or y>=height-annulus_outer-1:
+        raise ValueError("limiting magnitude aperture falls outside the FITS image")
+    formats={8:(">B",1),16:(">h",2),32:(">i",4),-32:(">f",4),-64:(">d",8)}
+    fmt,size=formats[info["bitpix"]]; scale=float(info["header"].get("BSCALE",1))
+    zero=float(info["header"].get("BZERO",0)); sky=[]; aperture_pixels=0
+    plane_offset=width*height*size
+    with Path(path).open("rb") as source:
+        for py in range(math.floor(y-annulus_outer),math.ceil(y+annulus_outer)+1):
+            for px in range(math.floor(x-annulus_outer),math.ceil(x+annulus_outer)+1):
+                radius=math.hypot(px-x,py-y)
+                if radius<=aperture_radius: aperture_pixels+=1
+                if not annulus_inner<=radius<=annulus_outer: continue
+                offset=info["data_offset"]+plane_offset+(py*width+px)*size
+                source.seek(offset); raw=source.read(size)
+                if len(raw)!=size: raise ValueError("truncated FITS pixel data")
+                sky.append(struct.unpack(fmt,raw)[0]*scale+zero)
+    if len(sky)<20 or not aperture_pixels: raise ValueError("insufficient limiting magnitude pixels")
+    background=statistics.median(sky)
+    noise=max(1e-9,1.4826*statistics.median(abs(value-background) for value in sky))
+    flux_limit=sigma*noise*math.sqrt(aperture_pixels)
+    exptime=max(1e-9,float(info["header"].get("EXPTIME",info["header"].get("EXPOSURE",1))))
+    magnitude=-2.5*math.log10(flux_limit/exptime)+float(zero_point)
+    return {"channel":"green","sigma":sigma,"x":round(x,3),"y":round(y,3),
+            "background":round(background,4),"background_noise":round(noise,4),
+            "aperture_pixels":aperture_pixels,"flux_limit":round(flux_limit,4),
+            "zero_point":round(float(zero_point),5),"exposure_seconds":exptime,
+            "limiting_magnitude":round(magnitude,5)}
+
 def _percentiles(values, low_fraction, high_fraction):
     ordered = sorted(values)
     last = len(ordered) - 1

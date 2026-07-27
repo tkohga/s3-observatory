@@ -264,8 +264,12 @@ class PipelineTests(unittest.TestCase):
             self.obs.calibrate_photometry(candidate["id"])
 
     @patch("s3obs.pipeline.CatalogSync")
-    def test_auto_photometry_uses_linked_fits_wcs_and_runs_calibration(self, sync_class):
+    @patch("s3obs.pipeline.limiting_magnitude_rgb")
+    def test_auto_photometry_uses_linked_fits_wcs_and_runs_calibration(self, limiting, sync_class):
         science_id=self.add_capture(7,"Field"); reference_id=self.add_capture(20,"Field")
+        reference_path=Path(self.tmp.name)/"reference.fit"; reference_path.write_bytes(b"fits")
+        self.store.execute("UPDATE captures SET local_path=?,captured_at=? WHERE id=?",
+                           (str(reference_path),"2026-07-01T01:00:00+00:00",reference_id))
         self.store.execute("UPDATE captures SET header=? WHERE id=?",(json.dumps({
             "CRVAL1":111.2,"CRVAL2":-22.3,"NAXIS1":1000,"NAXIS2":500,
             "CD1_1":-.001,"CD1_2":0,"CD2_1":0,"CD2_2":.001}),science_id))
@@ -275,12 +279,21 @@ class PipelineTests(unittest.TestCase):
         candidate=self.obs.promote_track(reference_id,111.3,-22.2)
         sync_class.return_value.run.return_value={"imported":12}
         self.obs.calibrate_photometry=MagicMock(return_value={"calibrated_magnitude":14.2,
-            "uncertainty_magnitude":.08,"photometric_band":"V","calibrated":True})
+            "uncertainty_magnitude":.08,"photometric_band":"V","calibrated":True,
+            "measurements":[{"zero_point":20.1}]})
+        limiting.return_value={"limiting_magnitude":18.5,"sigma":5}
         result=self.obs.auto_photometry(candidate["id"])
         args=sync_class.return_value.run.call_args.args
         self.assertEqual(args[:3],("apass",111.2,-22.3))
         self.assertAlmostEqual(args[3],33.54,places=2)
         self.assertEqual(result["reference_stars_imported"],12)
+        self.assertEqual(result["reference_nondetection"]["limiting_magnitude"],18.5)
+        stored=json.loads(self.store.all("SELECT result FROM nondetection_measurements")[0]["result"])
+        self.assertEqual(stored["capture_id"],reference_id)
+        self.store.execute("UPDATE candidates SET magnitude=?,status='approved' WHERE id=?",(14.2,candidate["id"]))
+        report=self.obs.report(candidate["id"])
+        self.assertTrue(report["last_nondetection_time_valid"])
+        self.assertEqual(report["last_nondetection"]["limiting_magnitude"],18.5)
 
     @patch("s3obs.pipeline.render_fits_preview")
     @patch("s3obs.pipeline.inspect_fits")

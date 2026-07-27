@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from s3obs.imaging import (analyze_pair, associate_sky_residuals, associate_sources,
                            aperture_photometry_rgb, classify_residuals, frame_quality,
-                           inspect_fits, read_fits, render_fits_difference,
+                           inspect_fits, limiting_magnitude_rgb, read_fits, render_fits_difference,
                            render_fits_preview, subtract)
 
 def card(key, value=None):
@@ -91,6 +91,10 @@ class ImagingTests(unittest.TestCase):
             self.assertFalse(result["calibrated"])
             self.assertGreater(result["net_flux"],10000)
             self.assertAlmostEqual(result["x"],20,places=2)
+
+            limit=limiting_magnitude_rgb(path,100,-20,20)
+            self.assertEqual(limit["sigma"],5)
+            self.assertGreater(limit["limiting_magnitude"],20)
 
     def test_detects_new_point_source(self):
         reference = [[100 + (x+y)%3 for x in range(15)] for y in range(15)]
