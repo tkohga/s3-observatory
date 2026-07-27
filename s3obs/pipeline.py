@@ -437,6 +437,7 @@ class Observatory:
         uncertainty=max(frame_scatter,statistics.median(item["zero_point_scatter"] for item in calibrated))
         if uncertainty>.2: raise ValueError(f"ゼロ点のばらつきが大きすぎます（{uncertainty:.3f} mag）")
         for result in calibrated:
+            result["uncertainty_magnitude"]=round(uncertainty,5)
             self.store.execute("""UPDATE photometry_measurements SET measured_at=?,result=?
                 WHERE candidate_id=? AND capture_id=?""",(utcnow(),json.dumps(result),candidate_id,result["capture_id"]))
         checks=[check for check in candidate["checks"] if check.get("name") not in {"機器測光","測光"}]
@@ -529,10 +530,36 @@ class Observatory:
         nondetection_ready=bool(metadata.get("archival_info") or
             (metadata.get("last_nondetection_datetime_utc") and metadata.get("limiting_magnitude") is not None))
         other_selected=any(metadata.get(key)==0 for key in ("filter_id","telescope_id","instrument_id"))
+        measurement_rows=self.store.all("""SELECT photometry_measurements.capture_id,
+            photometry_measurements.result,captures.captured_at
+            FROM photometry_measurements JOIN captures ON captures.id=photometry_measurements.capture_id
+            WHERE candidate_id=? ORDER BY captures.captured_at""",(candidate_id,))
+        calibrated=[]
+        for row in measurement_rows:
+            try: result=json.loads(row["result"])
+            except (TypeError,json.JSONDecodeError): continue
+            if result.get("calibrated"):
+                calibrated.append({**result,"capture_id":row["capture_id"],"captured_at":row["captured_at"]})
+        if calibrated:
+            photometry={"method":"aperture_photometry","catalog":"APASS DR9 / CDS VizieR",
+                "band":calibrated[0].get("photometric_band"),"magnitude":c["magnitude"],
+                "uncertainty_magnitude":max(item.get("uncertainty_magnitude",0) for item in calibrated),
+                "capture_count":len(calibrated),
+                "minimum_reference_count":min(item.get("reference_count",0) for item in calibrated)}
+            observation_times=[item["captured_at"] for item in calibrated
+                               if "T" in str(item.get("captured_at",""))]
+            discovery_time=min(observation_times) if observation_times else c["detected_at"]
+        else:
+            photometry={"method":"manual_entry","catalog":None,"band":None,
+                        "magnitude":c["magnitude"],"uncertainty_magnitude":None,
+                        "capture_count":0,"minimum_reference_count":0}
+            discovery_time=c["detected_at"]
         checks=[
             {"key":"human_review","label":"人間による候補承認","ready":True,"required":True},
             {"key":"coordinates","label":"J2000座標","ready":-90<=c["dec"]<=90 and 0<=c["ra"]<360,"required":True},
             {"key":"discovery_photometry","label":"発見測光値","ready":c["magnitude"]>0,"required":True},
+            {"key":"photometric_traceability","label":"測光の比較星・誤差記録",
+             "ready":bool(calibrated),"required":False},
             {"key":"tns_crossmatch","label":"TNS既報天体との照合","ready":tns_checked,"required":True},
             {"key":"last_nondetection","label":"直前の非検出またはアーカイブ情報","ready":nondetection_ready,"required":True},
             {"key":"tns_filter_id","label":"TNSフィルターIDと測光単位ID","ready":metadata.get("filter_id") is not None and metadata.get("flux_unit_id") is not None,"required":True},
@@ -544,8 +571,11 @@ class Observatory:
         ]
         blockers=sum(1 for check in checks if check["required"] and not check["ready"])
         return {"schema":"TNS discovery report draft", "internal_name":c["id"],
-                "ra_deg":c["ra"], "dec_deg":c["dec"], "discovery_datetime_utc":c["detected_at"],
-                "discovery_mag":c["magnitude"], "filter":"Seestar RGB (unfiltered-equivalent)",
+                "ra_deg":c["ra"], "dec_deg":c["dec"], "discovery_datetime_utc":discovery_time,
+                "discovery_mag":c["magnitude"],
+                "discovery_mag_error":photometry["uncertainty_magnitude"],
+                "filter":photometry["band"] or "Seestar RGB (unfiltered-equivalent)",
+                "photometry":photometry,
                 "remarks":"DRAFT — verify astrometry, photometric system, MPC/TNS cross-match, and non-detection before submission.",
                 "metadata":metadata,
                 "preflight":{"ready":blockers==0,"blocking_count":blockers,"checks":checks},

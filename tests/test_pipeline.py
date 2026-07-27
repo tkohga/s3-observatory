@@ -247,6 +247,12 @@ class PipelineTests(unittest.TestCase):
         stored=json.loads(self.store.all("SELECT result FROM photometry_measurements")[0]["result"])
         self.assertEqual(stored["reference_count"],3)
         self.assertEqual(stored["zero_point"],17.0)
+        self.obs.review(candidate["id"],"approve")
+        report=self.obs.report(candidate["id"])
+        self.assertEqual(report["filter"],"V")
+        self.assertEqual(report["discovery_mag_error"],0.0)
+        self.assertEqual(report["photometry"]["catalog"],"APASS DR9 / CDS VizieR")
+        self.assertEqual(report["photometry"]["minimum_reference_count"],3)
 
     def test_calibration_requires_three_reference_stars(self):
         self.obs._seed_candidate("Field",123.4,-20.5)
