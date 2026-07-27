@@ -50,6 +50,21 @@ class SyncTests(unittest.TestCase):
         row=self.store.all("SELECT * FROM catalog_syncs")[0]
         self.assertEqual(row["status"],"failed")
 
+    def test_tns_status_never_exposes_credentials(self):
+        with patch.dict(os.environ,{"TNS_API_KEY":"top-secret","TNS_BOT_ID":"42","TNS_BOT_NAME":"s3obs"}):
+            status=CatalogSync(self.store,FakeHttp([])).status()
+        self.assertTrue(status["configured"])
+        self.assertEqual(status["bot_name"],"s3obs")
+        self.assertFalse(status["submission_enabled"])
+        self.assertNotIn("top-secret",json.dumps(status))
+
+    def test_tns_status_includes_latest_sync_result(self):
+        self.store.execute("""INSERT INTO catalog_syncs(source,status,started_at,finished_at,imported)
+            VALUES('tns','completed','2026-01-01T00:00:00Z','2026-01-01T00:00:01Z',12)""")
+        with patch.dict(os.environ,{},clear=True): status=CatalogSync(self.store,FakeHttp([])).status()
+        self.assertFalse(status["configured"])
+        self.assertEqual(status["last_sync"]["imported"],12)
+
     def test_angle_parsing_and_range_validation(self):
         self.assertEqual(parse_angle("01:00:00",True),15)
         self.assertEqual(parse_angle("-30:30:00"),-30.5)

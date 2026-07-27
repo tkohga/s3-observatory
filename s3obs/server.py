@@ -91,6 +91,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/api/events": return self.send_json(store.all("SELECT * FROM events ORDER BY id DESC LIMIT 20"))
         if path=="/api/missions": return self.send_json(store.all("SELECT * FROM missions ORDER BY id DESC LIMIT 20"))
         if path=="/api/catalog": return self.send_json(store.all("SELECT * FROM known_objects ORDER BY id DESC LIMIT 200"))
+        if path=="/api/catalog/status": return self.send_json(CatalogSync(store).status())
         if path=="/api/catalog/syncs": return self.send_json(store.all("SELECT * FROM catalog_syncs ORDER BY id DESC LIMIT 20"))
         if path.startswith("/api/report/"):
             try: return self.send_json(observatory.report(path.rsplit('/',1)[-1]))

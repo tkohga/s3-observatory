@@ -21,7 +21,7 @@ function updateAlp(s){
  else{live.removeAttribute('src');live.hidden=true;placeholder.hidden=false}
 }
 async function refresh(){
- const [s,cs,es,ms,ks,captures,comparisons,tracks]=await Promise.all([api('/api/state'),api('/api/candidates'),api('/api/events'),api('/api/missions'),api('/api/catalog'),api('/api/captures'),api('/api/comparisons'),api('/api/residual-tracks')]);
+ const [s,cs,es,ms,ks,captures,comparisons,tracks,tns]=await Promise.all([api('/api/state'),api('/api/candidates'),api('/api/events'),api('/api/missions'),api('/api/catalog'),api('/api/captures'),api('/api/comparisons'),api('/api/residual-tracks'),api('/api/catalog/status')]);
  $('#stage').textContent=s.stage;updateAlp(s);$('#progress').textContent=s.progress+'%';$('#bar').style.width=s.progress+'%';$('#run').disabled=s.running;$('#run').textContent=s.running?'観測シーケンス実行中…':'観測を開始 →';$('#mode').textContent=s.mode.toUpperCase();$('#found').textContent=cs.length;$('#review').textContent=s.counts.review||0;$('#observed').textContent=es.some(e=>e.title==='自動撮影'||e.title==='現在位置で撮影開始')?1:0;
  $('#events').innerHTML=es.slice(0,5).map(e=>`<div class="event"><time>${e.at.slice(11,19)}</time><div><b>${e.title}</b><small>${e.detail}</small></div></div>`).join('');
  $('#safety').innerHTML=s.safety.checks.map(c=>`<span class="${c.safe?'safe':'unsafe'}">${c.safe?'✓':'!'} ${c.name} ${c.detail}</span>`).join('');
@@ -35,6 +35,9 @@ async function refresh(){
  const persistent=tracks.filter(t=>t.persistent);
  $('#track-list').innerHTML=`<div class="track-summary"><b>独立撮影での再現候補 ${persistent.length}件</b><span>追跡中 ${tracks.length}件</span><small>${persistent.length?'同じ座標で2回以上検出':'再現する未知点源はありません'}</small></div>`+persistent.map(t=>`<article class="residual-track"><b>RA ${t.ra}° / Dec ${t.dec>=0?'+':''}${t.dec}°</b><span>${t.observations}回で再現・最大S/N ${t.max_snr}</span><button onclick="promoteTrack(${t.reference_capture_id},${t.ra},${t.dec})">レビュー候補へ</button></article>`).join('');
  $('#catalog-list').innerHTML=ks.slice(0,8).map(k=>`<span>${k.name} · ${k.kind} · ${k.ra.toFixed(4)}°, ${k.dec.toFixed(4)}° · ${k.match_radius_arcsec}″</span>`).join('')||'<small>ローカルキャッシュは空です</small>';
+ const last=tns.last_sync,lastText=!last?'同期履歴なし':last.status==='completed'?`最終同期 ${last.imported}件 · ${last.finished_at}`:last.status==='running'?'同期中':`最終同期失敗 · ${last.error||'詳細なし'}`;
+ $('#tns-status').className=`tns-status ${tns.configured?'ready':'missing'} ${last?.status||''}`;
+ $('#tns-status').innerHTML=`<span>● ${tns.configured?`TNS Bot接続設定済み · ${tns.bot_name}`:'TNS Bot未設定'}</span><small>${lastText}</small><b>報告自動送信 OFF</b>`;
  if(cs.length)$('#candidates').innerHTML=cs.map(c=>`<article class="candidate-card"><div class="candidate-top"><div><span class="candidate-id">${c.id}</span><h4>${c.target} 付近</h4><p>RA ${c.ra.toFixed(4)}° / Dec ${c.dec>=0?'+':''}${c.dec.toFixed(4)}° ・ ${c.magnitude>0?`${c.magnitude.toFixed(1)} mag`:'測光未実施'} ・ S/N ${c.snr>999?'>999':c.snr}</p></div><div class="score">${c.score}<small>/100</small></div></div><p>${c.reason}</p><div class="chips">${c.checks.map(x=>`<span class="chip ${x.state}">${x.name}: ${x.detail}</span>`).join('')}</div><div class="actions">${c.status==='review'?`${c.magnitude<=0?`<button onclick="photometry('${c.id}')">測光値を記録</button>`:`<button class="approve" onclick="review('${c.id}','approve')">承認する</button>`}<button onclick="review('${c.id}','hold')">保留</button><button onclick="review('${c.id}','reject')">除外</button>`:c.status==='approved'?`<button class="approve" onclick="report('${c.id}')">報告下書きを表示</button><span class="chip">承認済み</span>`:`<span class="chip warn">除外済み</span>`}</div></article>`).join('');
  lastCandidateCount=cs.length;
 }

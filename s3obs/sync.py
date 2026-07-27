@@ -35,6 +35,17 @@ class CatalogSync:
     TNS_URL="https://www.wis-tns.org/api/get"
     def __init__(self,store,http=None): self.store,self.http=store,http or HttpClient()
 
+    def status(self):
+        credentials=(os.getenv("TNS_API_KEY"),os.getenv("TNS_BOT_ID"),os.getenv("TNS_BOT_NAME"))
+        rows=self.store.all("""SELECT status,imported,error,started_at,finished_at
+            FROM catalog_syncs WHERE source='tns' ORDER BY id DESC LIMIT 1""")
+        return {
+            "configured":all(credentials),
+            "bot_name":credentials[2] if all(credentials) else None,
+            "last_sync":rows[0] if rows else None,
+            "submission_enabled":False,
+        }
+
     def run(self,source,ra,dec,radius_arcmin=15):
         ra,dec,radius_arcmin=float(ra),float(dec),float(radius_arcmin)
         if not 0<=ra<360 or not -90<=dec<=90 or not .1<=radius_arcmin<=120: raise ValueError("同期範囲が不正です")
