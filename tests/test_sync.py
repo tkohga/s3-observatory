@@ -35,6 +35,15 @@ class SyncTests(unittest.TestCase):
         self.assertEqual((obj["ra"],obj["dec"]),(180,30))
         self.assertNotIn("secret",str(http.calls[0][2]))
 
+    @patch.dict(os.environ,{"TNS_API_KEY":"secret","TNS_BOT_ID":"42","TNS_BOT_NAME":"s3obs"})
+    def test_tns_sync_accepts_tns2_data_arrays(self):
+        search=json.dumps({"data":[{"prefix":"AT","objname":"2026xyz"}]}).encode()
+        detail=json.dumps({"data":[{"ra":"01:00:00","dec":"-10:30:00"}]}).encode()
+        result=CatalogSync(self.store,FakeHttp([search,detail])).run("tns",15,-10,5)
+        self.assertEqual(result["imported"],1)
+        obj=self.store.all("SELECT * FROM known_objects")[0]
+        self.assertEqual((obj["ra"],obj["dec"]),(15,-10.5))
+
     def test_tns_requires_credentials_and_records_failure(self):
         with patch.dict(os.environ,{},clear=True), self.assertRaises(ValueError):
             CatalogSync(self.store,FakeHttp([])).run("tns",10,20,5)

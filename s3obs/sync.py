@@ -15,6 +15,12 @@ def parse_angle(value,is_ra=False):
     angle=float(parts[0])+float(parts[1])/60+float(parts[2])/3600
     return (angle*15 if is_ra else sign*angle)
 
+def tns_reply(payload, default):
+    """Accept both the legacy {data:{reply:...}} and TNS2 {data:...} shapes."""
+    data=payload.get("data",default) if isinstance(payload,dict) else default
+    if isinstance(data,dict) and "reply" in data: return data["reply"]
+    return data
+
 class HttpClient:
     def request(self, url, fields=None, headers=None, max_bytes=5_000_000):
         data = urlencode(fields).encode() if fields is not None else None
@@ -61,11 +67,16 @@ class CatalogSync:
         search={"ra":str(ra),"dec":str(dec),"radius":str(radius_arcmin),"units":"arcmin"}
         result=json.loads(self.http.request(self.TNS_URL+"/search",{"api_key":api_key,"data":json.dumps(search)},headers))
         catalog=Catalog(self.store); imported=0
-        for row in result.get("data",{}).get("reply",[])[:50]:
+        rows=tns_reply(result,[])
+        if not isinstance(rows,list): raise ValueError("TNS検索応答の形式を認識できません")
+        for row in rows[:50]:
+            if not isinstance(row,dict): continue
             objname=str(row.get("objname","")); name=str(row.get("prefix","")+objname)
             if not name: continue
             detail=json.loads(self.http.request(self.TNS_URL+"/object",{"api_key":api_key,"data":json.dumps({"objname":objname})},headers))
-            reply=detail.get("data",{}).get("reply",{})
+            reply=tns_reply(detail,{})
+            if isinstance(reply,list): reply=reply[0] if reply and isinstance(reply[0],dict) else {}
+            if not isinstance(reply,dict): continue
             if reply.get("ra") is None or reply.get("dec") is None: continue
             catalog.upsert({"name":name,"kind":"known_transient","ra":parse_angle(reply["ra"],True),
                             "dec":parse_angle(reply["dec"]),"match_radius_arcsec":5,"source":"IAU TNS"}); imported+=1
