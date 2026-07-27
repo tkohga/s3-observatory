@@ -86,7 +86,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path=="/api/candidates":
             rows=store.all("SELECT * FROM candidates ORDER BY detected_at DESC")
-            for r in rows: r["checks"]=json.loads(r["checks"])
+            for r in rows:
+                r["checks"]=json.loads(r["checks"])
+                measurements=store.all("""SELECT capture_id,measured_at,result FROM photometry_measurements
+                    WHERE candidate_id=? ORDER BY capture_id""",(r["id"],))
+                for item in measurements: item["result"]=json.loads(item["result"])
+                r["instrumental_photometry"]=measurements
             return self.send_json(rows)
         if path=="/api/events": return self.send_json(store.all("SELECT * FROM events ORDER BY id DESC LIMIT 20"))
         if path=="/api/missions": return self.send_json(store.all("SELECT * FROM missions ORDER BY id DESC LIMIT 20"))
@@ -159,6 +164,10 @@ class Handler(BaseHTTPRequestHandler):
             cid=path.split("/")[3]
             try: return self.send_json(observatory.record_photometry(
                 cid,self.body().get("magnitude")))
+            except (ValueError,KeyError) as e: return self.send_json({"error":str(e)},400)
+        if path.startswith("/api/candidates/") and path.endswith("/instrumental-photometry"):
+            cid=path.split("/")[3]
+            try: return self.send_json(observatory.measure_instrumental_photometry(cid))
             except (ValueError,KeyError) as e: return self.send_json({"error":str(e)},400)
         if path.startswith("/api/candidates/") and path.endswith("/report-metadata"):
             cid=path.split("/")[3]

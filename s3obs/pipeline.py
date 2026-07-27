@@ -3,12 +3,13 @@ import os
 import threading
 import time
 import uuid
+import statistics
 from datetime import datetime, timezone
 from pathlib import Path
 from .alp import AlpClient, AlpError
 from .catalog import Catalog
 from .imaging import (analyze_pair, associate_sources, inspect_fits,
-                      associate_sky_residuals, render_fits_difference,
+                      aperture_photometry_rgb, associate_sky_residuals, render_fits_difference,
                       render_fits_preview)
 
 def utcnow(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -206,6 +207,10 @@ class Observatory:
         for candidate in existing:
             if ((candidate["ra"] - track["ra"]) ** 2 +
                     (candidate["dec"] - track["dec"]) ** 2) ** .5 * 3600 <= 3:
+                current=self.store.candidate(candidate["id"])
+                if not current.get("image_after"):
+                    self.store.execute("UPDATE candidates SET image_before=?,image_after=? WHERE id=?",
+                                       (str(reference_id),json.dumps(track["capture_ids"]),candidate["id"]))
                 return self.store.candidate(candidate["id"])
         reference = self.store.all("SELECT target FROM captures WHERE id=?",
                                    (reference_id,))
@@ -224,7 +229,8 @@ class Observatory:
             (cid, target, track["ra"], track["dec"], 0, track["max_snr"], score,
              "review", "未分類transient", utcnow(),
              "参照画像にない点像が独立撮影で再現。測光と外部照合が必要。",
-             json.dumps(checks, ensure_ascii=False), None, None))
+             json.dumps(checks, ensure_ascii=False), str(reference_id),
+             json.dumps(track["capture_ids"])))
         self.log("再現候補をレビューへ追加", f"{cid}: {track['observations']}回で再現", "success")
         return self.store.candidate(cid)
 
@@ -356,6 +362,41 @@ class Observatory:
                            (magnitude,json.dumps(checks,ensure_ascii=False),candidate_id))
         self.log("測光値を記録", f"{candidate_id}: {magnitude:.2f} mag")
         return self.store.candidate(candidate_id)
+
+    def measure_instrumental_photometry(self, candidate_id):
+        candidate=self.store.candidate(candidate_id)
+        if not candidate: raise KeyError(candidate_id)
+        try: capture_ids=[int(value) for value in json.loads(candidate.get("image_after") or "[]")]
+        except (TypeError,ValueError,json.JSONDecodeError) as exc:
+            raise ValueError("候補に撮影FITSが関連付けられていません") from exc
+        if not capture_ids: raise ValueError("候補に撮影FITSが関連付けられていません")
+        placeholders=",".join("?" for _ in capture_ids)
+        captures=self.store.all(f"SELECT id,local_path FROM captures WHERE id IN ({placeholders})",capture_ids)
+        if len(captures)!=len(set(capture_ids)): raise ValueError("関連付けられた撮影FITSが見つかりません")
+        results=[]
+        for capture in captures:
+            path=Path(capture["local_path"])
+            if not path.is_file(): raise ValueError(f"撮影 #{capture['id']} のFITSが見つかりません")
+            result=aperture_photometry_rgb(path,candidate["ra"],candidate["dec"])
+            measured_at=utcnow()
+            self.store.execute("""INSERT INTO photometry_measurements
+                (candidate_id,capture_id,measured_at,result) VALUES(?,?,?,?)
+                ON CONFLICT(candidate_id,capture_id) DO UPDATE SET
+                measured_at=excluded.measured_at,result=excluded.result""",
+                (candidate_id,capture["id"],measured_at,json.dumps(result)))
+            results.append({**result,"capture_id":capture["id"],"measured_at":measured_at})
+        magnitudes=[item["instrumental_magnitude"] for item in results]
+        summary={"candidate_id":candidate_id,"measurements":results,
+                 "median_instrumental_magnitude":round(statistics.median(magnitudes),5),
+                 "range_magnitude":round(max(magnitudes)-min(magnitudes),5),
+                 "calibrated":False,"reportable":False}
+        checks=[check for check in candidate["checks"] if check.get("name")!="機器測光"]
+        checks.append({"name":"機器測光","state":"warn",
+                       "detail":f"緑ch {len(results)}画像・比較星ゼロ点未校正"})
+        self.store.execute("UPDATE candidates SET checks=? WHERE id=?",
+                           (json.dumps(checks,ensure_ascii=False),candidate_id))
+        self.log("機器測光",f"{candidate_id}: 緑ch {len(results)}画像（未校正）")
+        return summary
 
     def record_report_metadata(self, candidate_id, value):
         candidate=self.store.candidate(candidate_id)

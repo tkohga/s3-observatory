@@ -51,6 +51,13 @@ CREATE TABLE IF NOT EXISTS tns_report_metadata (
  candidate_id TEXT PRIMARY KEY REFERENCES candidates(id),
  data TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS photometry_measurements (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ candidate_id TEXT NOT NULL REFERENCES candidates(id),
+ capture_id INTEGER NOT NULL REFERENCES captures(id),
+ measured_at TEXT NOT NULL, result TEXT NOT NULL,
+ UNIQUE(candidate_id,capture_id)
+);
 """
 
 class Store:

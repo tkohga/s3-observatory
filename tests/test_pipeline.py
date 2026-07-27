@@ -164,6 +164,17 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(first["magnitude"], 0)
         self.assertEqual(first["status"], "review")
 
+    def test_repromotion_backfills_capture_links_for_legacy_candidate(self):
+        reference_id=self.add_capture(53)
+        self.obs.residual_tracks=MagicMock(return_value=[{
+            "reference_capture_id":reference_id,"persistent":True,"ra":123.4,"dec":-20.5,
+            "observations":2,"max_snr":12,"capture_ids":[7,8],"detections":[]}])
+        candidate=self.obs.promote_track(reference_id,123.4,-20.5)
+        self.store.execute("UPDATE candidates SET image_before=NULL,image_after=NULL WHERE id=?",(candidate["id"],))
+        restored=self.obs.promote_track(reference_id,123.4,-20.5)
+        self.assertEqual(json.loads(restored["image_after"]),[7,8])
+        self.assertEqual(restored["image_before"],str(reference_id))
+
     def test_known_object_blocks_track_promotion(self):
         reference_id = self.add_capture(53)
         track = {"reference_capture_id":reference_id, "persistent":True,
@@ -189,6 +200,26 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(measured["magnitude"],18.25)
         self.obs.review(candidate["id"],"approve")
         self.assertEqual(self.store.candidate(candidate["id"])["status"],"approved")
+
+    @patch("s3obs.pipeline.aperture_photometry_rgb")
+    def test_instrumental_photometry_measures_linked_captures_without_calibrating(self, measure):
+        science_ids=[self.add_capture(4,"Field"),self.add_capture(5,"Field")]
+        reference_id=self.add_capture(20,"Field")
+        for capture_id in science_ids:
+            path=Path(self.tmp.name)/f"{capture_id}.fit"; path.write_bytes(b"fits")
+            self.store.execute("UPDATE captures SET local_path=? WHERE id=?",(str(path),capture_id))
+        self.obs.residual_tracks=MagicMock(return_value=[{
+            "reference_capture_id":reference_id,"persistent":True,"ra":123.4,"dec":-20.5,
+            "observations":2,"max_snr":12,"capture_ids":science_ids,"detections":[]}])
+        candidate=self.obs.promote_track(reference_id,123.4,-20.5)
+        measure.side_effect=[
+            {"instrumental_magnitude":-5.1,"snr":20,"calibrated":False},
+            {"instrumental_magnitude":-5.0,"snr":18,"calibrated":False}]
+        result=self.obs.measure_instrumental_photometry(candidate["id"])
+        self.assertFalse(result["calibrated"]); self.assertFalse(result["reportable"])
+        self.assertEqual(len(result["measurements"]),2)
+        self.assertEqual(self.store.candidate(candidate["id"])["magnitude"],0)
+        self.assertEqual(self.store.all("SELECT COUNT(*) count FROM photometry_measurements")[0]["count"],2)
 
     @patch("s3obs.pipeline.render_fits_preview")
     @patch("s3obs.pipeline.inspect_fits")
