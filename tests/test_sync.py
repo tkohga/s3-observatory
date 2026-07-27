@@ -38,6 +38,7 @@ deg\tdeg\tmag\tmag\tmag\tmag
         star=self.store.all("SELECT * FROM known_objects")[0]
         self.assertEqual(star["kind"],"reference_star")
         self.assertEqual(star["catalog_magnitude"],13.641)
+        self.assertEqual(star["catalog_magnitude_error"],0.049)
         self.assertEqual(star["photometric_band"],"V")
         self.assertIn("-source=II%2F336%2Fapass9",http.request.call_args.args[0])
         self.assertEqual(self.store.all("SELECT status FROM catalog_syncs ORDER BY id DESC")[0]["status"],"completed")

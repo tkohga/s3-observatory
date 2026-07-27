@@ -406,8 +406,11 @@ class Observatory:
         if not candidate: raise KeyError(candidate_id)
         references=Catalog(self.store).reference_stars()
         if len(references)<3: raise ValueError("ゼロ点校正には同一バンドの比較星が3個以上必要です")
-        bands={star["photometric_band"] for star in references}
-        if len(bands)!=1: raise ValueError("比較星の測光バンドを1種類に揃えてください")
+        grouped={}
+        for star in references: grouped.setdefault(star["photometric_band"],[]).append(star)
+        band="V" if len(grouped.get("V",[]))>=3 else max(grouped,key=lambda key:len(grouped[key]))
+        references=grouped[band]
+        if len(references)<3: raise ValueError("ゼロ点校正には同一バンドの比較星が3個以上必要です")
         instrumental=self.measure_instrumental_photometry(candidate_id)
         calibrated=[]
         for measurement in instrumental["measurements"]:
@@ -419,15 +422,26 @@ class Observatory:
                 if result["snr"]<5: continue
                 zero_points.append(star["catalog_magnitude"]-result["instrumental_magnitude"])
                 used.append({"id":star["id"],"name":star["name"],"catalog_magnitude":star["catalog_magnitude"],
+                             "catalog_magnitude_error":star.get("catalog_magnitude_error"),
                              "instrumental_magnitude":result["instrumental_magnitude"],"snr":result["snr"]})
             if len(zero_points)<3: continue
             zero_point=statistics.median(zero_points)
             mad=statistics.median(abs(value-zero_point) for value in zero_points)
+            if len(zero_points)>=4:
+                tolerance=max(.15,3*1.4826*mad)
+                retained=[(value,star) for value,star in zip(zero_points,used)
+                          if abs(value-zero_point)<=tolerance]
+                if len(retained)>=3:
+                    zero_points=[item[0] for item in retained]; used=[item[1] for item in retained]
+                    zero_point=statistics.median(zero_points)
+                    mad=statistics.median(abs(value-zero_point) for value in zero_points)
             scatter=1.4826*mad
+            catalog_error=statistics.median(star.get("catalog_magnitude_error") or 0 for star in used)
+            scatter=max(.01,scatter,catalog_error)
             calibrated_magnitude=measurement["instrumental_magnitude"]+zero_point
             result={**measurement,"zero_point":round(zero_point,5),
                     "zero_point_scatter":round(scatter,5),"reference_count":len(used),
-                    "reference_stars":used,"photometric_band":next(iter(bands)),
+                    "reference_stars":used,"photometric_band":band,
                     "calibrated_magnitude":round(calibrated_magnitude,5),"calibrated":True}
             calibrated.append(result)
         if not calibrated: raise ValueError("3個以上の比較星を測定できる撮影FITSがありません")
@@ -442,12 +456,12 @@ class Observatory:
                 WHERE candidate_id=? AND capture_id=?""",(utcnow(),json.dumps(result),candidate_id,result["capture_id"]))
         checks=[check for check in candidate["checks"] if check.get("name") not in {"機器測光","測光"}]
         checks.append({"name":"測光","state":"pass","detail":
-                       f"{magnitude:.2f} {next(iter(bands))} mag・比較星{min(item['reference_count'] for item in calibrated)}個・σ {uncertainty:.3f}"})
+                       f"{magnitude:.2f} {band} mag・比較星{min(item['reference_count'] for item in calibrated)}個・σ {uncertainty:.3f}"})
         self.store.execute("UPDATE candidates SET magnitude=?,checks=? WHERE id=?",
                            (magnitude,json.dumps(checks,ensure_ascii=False),candidate_id))
-        self.log("比較星ゼロ点校正",f"{candidate_id}: {magnitude:.3f} {next(iter(bands))} mag", "success")
+        self.log("比較星ゼロ点校正",f"{candidate_id}: {magnitude:.3f} {band} mag", "success")
         return {"candidate_id":candidate_id,"calibrated_magnitude":round(magnitude,5),
-                "uncertainty_magnitude":round(uncertainty,5),"photometric_band":next(iter(bands)),
+                "uncertainty_magnitude":round(uncertainty,5),"photometric_band":band,
                 "measurements":calibrated,"calibrated":True,"reportable":True}
 
     def auto_photometry(self, candidate_id):

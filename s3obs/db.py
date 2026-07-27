@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS missions (
 CREATE TABLE IF NOT EXISTS known_objects (
  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL,
  ra REAL NOT NULL, dec REAL NOT NULL, match_radius_arcsec REAL NOT NULL, source TEXT NOT NULL,
- catalog_magnitude REAL, photometric_band TEXT
+ catalog_magnitude REAL, catalog_magnitude_error REAL, photometric_band TEXT
 );
 CREATE INDEX IF NOT EXISTS known_objects_dec ON known_objects(dec);
 CREATE TABLE IF NOT EXISTS catalog_syncs (
@@ -72,6 +72,8 @@ class Store:
                 db.execute("ALTER TABLE known_objects ADD COLUMN catalog_magnitude REAL")
             if "photometric_band" not in columns:
                 db.execute("ALTER TABLE known_objects ADD COLUMN photometric_band TEXT")
+            if "catalog_magnitude_error" not in columns:
+                db.execute("ALTER TABLE known_objects ADD COLUMN catalog_magnitude_error REAL")
 
     def connect(self):
         db = sqlite3.connect(self.path)

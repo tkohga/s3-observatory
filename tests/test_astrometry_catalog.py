@@ -40,9 +40,11 @@ class AstrometryCatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"カタログ等級"):
             catalog.add({"name":"Ref 1","kind":"reference_star","ra":10,"dec":20})
         catalog.add({"name":"Ref 1","kind":"reference_star","ra":10,"dec":20,
-                     "catalog_magnitude":12.3,"photometric_band":"v"})
+                     "catalog_magnitude":12.3,"catalog_magnitude_error":.04,
+                     "photometric_band":"v"})
         star=catalog.reference_stars()[0]
         self.assertEqual(star["catalog_magnitude"],12.3)
         self.assertEqual(star["photometric_band"],"V")
+        self.assertEqual(star["catalog_magnitude_error"],.04)
 
 if __name__=="__main__": unittest.main()

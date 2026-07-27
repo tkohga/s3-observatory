@@ -231,15 +231,18 @@ class PipelineTests(unittest.TestCase):
             "reference_capture_id":reference_id,"persistent":True,"ra":123.4,"dec":-20.5,
             "observations":2,"max_snr":12,"capture_ids":[science_id],"detections":[]}])
         candidate=self.obs.promote_track(reference_id,123.4,-20.5)
-        for index,magnitude in enumerate((12.0,13.0,14.0),1):
+        for index,magnitude in enumerate((12.0,13.0,14.0,15.0),1):
             Catalog(self.store).add({"name":f"Ref {index}","kind":"reference_star",
                 "ra":123.4+index/100,"dec":-20.5,"catalog_magnitude":magnitude,
                 "photometric_band":"V","source":"test"})
+        Catalog(self.store).add({"name":"B Ref","kind":"reference_star","ra":123.5,"dec":-20.5,
+            "catalog_magnitude":13,"photometric_band":"B","source":"test"})
         measure.side_effect=[
             {"instrumental_magnitude":-5.0,"snr":20,"calibrated":False},
             {"instrumental_magnitude":-5.0,"snr":30,"calibrated":False},
             {"instrumental_magnitude":-4.0,"snr":30,"calibrated":False},
-            {"instrumental_magnitude":-3.0,"snr":30,"calibrated":False}]
+            {"instrumental_magnitude":-3.0,"snr":30,"calibrated":False},
+            {"instrumental_magnitude":0.0,"snr":30,"calibrated":False}]
         result=self.obs.calibrate_photometry(candidate["id"])
         self.assertTrue(result["calibrated"]); self.assertTrue(result["reportable"])
         self.assertEqual(result["calibrated_magnitude"],12.0)
@@ -250,7 +253,7 @@ class PipelineTests(unittest.TestCase):
         self.obs.review(candidate["id"],"approve")
         report=self.obs.report(candidate["id"])
         self.assertEqual(report["filter"],"V")
-        self.assertEqual(report["discovery_mag_error"],0.0)
+        self.assertEqual(report["discovery_mag_error"],0.01)
         self.assertEqual(report["photometry"]["catalog"],"APASS DR9 / CDS VizieR")
         self.assertEqual(report["photometry"]["minimum_reference_count"],3)
 

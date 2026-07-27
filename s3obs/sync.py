@@ -133,7 +133,8 @@ class CatalogSync:
             name=f"APASS J{obj_ra:.6f}{obj_dec:+.6f}"
             catalog.upsert({"name":name,"kind":"reference_star","ra":obj_ra,"dec":obj_dec,
                 "match_radius_arcsec":3,"source":"APASS DR9 / CDS VizieR",
-                "catalog_magnitude":vmag,"photometric_band":"V"})
+                "catalog_magnitude":vmag,"catalog_magnitude_error":error,
+                "photometric_band":"V"})
             imported+=1
         return imported
 
