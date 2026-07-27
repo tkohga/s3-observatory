@@ -6,7 +6,7 @@ def angular_distance_arcsec(ra1, dec1, ra2, dec2):
     return math.degrees(math.acos(max(-1,min(1,value))))*3600
 
 class Catalog:
-    ALLOWED_KINDS = {"variable_star","minor_planet","known_transient","artifact"}
+    ALLOWED_KINDS = {"variable_star","minor_planet","known_transient","artifact","reference_star"}
     def __init__(self, store): self.store = store
 
     def add(self, value):
@@ -17,8 +17,17 @@ class Catalog:
         except (KeyError,TypeError,ValueError) as exc: raise ValueError("既知天体データが不正です") from exc
         if not name or len(name)>120 or kind not in self.ALLOWED_KINDS: raise ValueError("天体名または種別が不正です")
         if not 0<=ra<360 or not -90<=dec<=90 or not .1<=radius<=3600: raise ValueError("座標または照合半径が不正です")
-        return self.store.execute("""INSERT INTO known_objects(name,kind,ra,dec,match_radius_arcsec,source)
-            VALUES(?,?,?,?,?,?)""",(name,kind,ra,dec,radius,str(value.get("source","local"))[:120]))
+        magnitude,band=None,None
+        if kind=="reference_star":
+            try: magnitude=float(value["catalog_magnitude"])
+            except (KeyError,TypeError,ValueError) as exc: raise ValueError("比較星にはカタログ等級が必要です") from exc
+            band=str(value.get("photometric_band","")).strip().upper()
+            if not -5<=magnitude<=30 or not band or len(band)>20:
+                raise ValueError("比較星の等級または測光バンドが不正です")
+        return self.store.execute("""INSERT INTO known_objects
+            (name,kind,ra,dec,match_radius_arcsec,source,catalog_magnitude,photometric_band)
+            VALUES(?,?,?,?,?,?,?,?)""",(name,kind,ra,dec,radius,
+            str(value.get("source","local"))[:120],magnitude,band))
 
     def upsert(self, value):
         source, name, kind = str(value.get("source","local"))[:120], str(value.get("name","")).strip(), str(value.get("kind",""))
@@ -32,6 +41,11 @@ class Catalog:
         if kind not in self.ALLOWED_KINDS or not 0<=ra<360 or not -90<=dec<=90 or not .1<=radius<=3600: raise ValueError("座標または照合半径が不正です")
         self.store.execute("UPDATE known_objects SET ra=?,dec=?,match_radius_arcsec=? WHERE id=?",(ra,dec,radius,existing[0]["id"]))
         return existing[0]["id"]
+
+    def reference_stars(self):
+        return self.store.all("""SELECT * FROM known_objects
+            WHERE kind='reference_star' AND catalog_magnitude IS NOT NULL
+            ORDER BY id""")
 
     def match(self, ra, dec, limit=5):
         # Declination prefilter keeps this usable for a moderate local cache without extensions.

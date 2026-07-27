@@ -35,4 +35,14 @@ class AstrometryCatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError): Catalog(self.store).add({"name":"bad","kind":"unknown","ra":1,"dec":2})
         self.assertAlmostEqual(angular_distance_arcsec(10,20,10,20),0)
 
+    def test_reference_star_requires_magnitude_and_band(self):
+        catalog=Catalog(self.store)
+        with self.assertRaisesRegex(ValueError,"カタログ等級"):
+            catalog.add({"name":"Ref 1","kind":"reference_star","ra":10,"dec":20})
+        catalog.add({"name":"Ref 1","kind":"reference_star","ra":10,"dec":20,
+                     "catalog_magnitude":12.3,"photometric_band":"v"})
+        star=catalog.reference_stars()[0]
+        self.assertEqual(star["catalog_magnitude"],12.3)
+        self.assertEqual(star["photometric_band"],"V")
+
 if __name__=="__main__": unittest.main()

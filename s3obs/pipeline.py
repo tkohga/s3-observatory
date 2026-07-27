@@ -398,6 +398,55 @@ class Observatory:
         self.log("機器測光",f"{candidate_id}: 緑ch {len(results)}画像（未校正）")
         return summary
 
+    def calibrate_photometry(self, candidate_id):
+        """Calibrate candidate green-channel magnitudes from local reference stars."""
+        candidate=self.store.candidate(candidate_id)
+        if not candidate: raise KeyError(candidate_id)
+        references=Catalog(self.store).reference_stars()
+        if len(references)<3: raise ValueError("ゼロ点校正には同一バンドの比較星が3個以上必要です")
+        bands={star["photometric_band"] for star in references}
+        if len(bands)!=1: raise ValueError("比較星の測光バンドを1種類に揃えてください")
+        instrumental=self.measure_instrumental_photometry(candidate_id)
+        calibrated=[]
+        for measurement in instrumental["measurements"]:
+            capture=self.store.all("SELECT local_path FROM captures WHERE id=?",(measurement["capture_id"],))[0]
+            zero_points=[]; used=[]
+            for star in references:
+                try: result=aperture_photometry_rgb(capture["local_path"],star["ra"],star["dec"])
+                except ValueError: continue
+                if result["snr"]<5: continue
+                zero_points.append(star["catalog_magnitude"]-result["instrumental_magnitude"])
+                used.append({"id":star["id"],"name":star["name"],"catalog_magnitude":star["catalog_magnitude"],
+                             "instrumental_magnitude":result["instrumental_magnitude"],"snr":result["snr"]})
+            if len(zero_points)<3: continue
+            zero_point=statistics.median(zero_points)
+            mad=statistics.median(abs(value-zero_point) for value in zero_points)
+            scatter=1.4826*mad
+            calibrated_magnitude=measurement["instrumental_magnitude"]+zero_point
+            result={**measurement,"zero_point":round(zero_point,5),
+                    "zero_point_scatter":round(scatter,5),"reference_count":len(used),
+                    "reference_stars":used,"photometric_band":next(iter(bands)),
+                    "calibrated_magnitude":round(calibrated_magnitude,5),"calibrated":True}
+            calibrated.append(result)
+        if not calibrated: raise ValueError("3個以上の比較星を測定できる撮影FITSがありません")
+        magnitudes=[item["calibrated_magnitude"] for item in calibrated]
+        magnitude=statistics.median(magnitudes)
+        frame_scatter=1.4826*statistics.median(abs(value-magnitude) for value in magnitudes)
+        uncertainty=max(frame_scatter,statistics.median(item["zero_point_scatter"] for item in calibrated))
+        if uncertainty>.2: raise ValueError(f"ゼロ点のばらつきが大きすぎます（{uncertainty:.3f} mag）")
+        for result in calibrated:
+            self.store.execute("""UPDATE photometry_measurements SET measured_at=?,result=?
+                WHERE candidate_id=? AND capture_id=?""",(utcnow(),json.dumps(result),candidate_id,result["capture_id"]))
+        checks=[check for check in candidate["checks"] if check.get("name") not in {"機器測光","測光"}]
+        checks.append({"name":"測光","state":"pass","detail":
+                       f"{magnitude:.2f} {next(iter(bands))} mag・比較星{min(item['reference_count'] for item in calibrated)}個・σ {uncertainty:.3f}"})
+        self.store.execute("UPDATE candidates SET magnitude=?,checks=? WHERE id=?",
+                           (magnitude,json.dumps(checks,ensure_ascii=False),candidate_id))
+        self.log("比較星ゼロ点校正",f"{candidate_id}: {magnitude:.3f} {next(iter(bands))} mag", "success")
+        return {"candidate_id":candidate_id,"calibrated_magnitude":round(magnitude,5),
+                "uncertainty_magnitude":round(uncertainty,5),"photometric_band":next(iter(bands)),
+                "measurements":calibrated,"calibrated":True,"reportable":True}
+
     def record_report_metadata(self, candidate_id, value):
         candidate=self.store.candidate(candidate_id)
         if not candidate: raise KeyError(candidate_id)

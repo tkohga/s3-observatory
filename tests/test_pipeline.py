@@ -221,6 +221,39 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(self.store.candidate(candidate["id"])["magnitude"],0)
         self.assertEqual(self.store.all("SELECT COUNT(*) count FROM photometry_measurements")[0]["count"],2)
 
+    @patch("s3obs.pipeline.aperture_photometry_rgb")
+    def test_reference_stars_calibrate_candidate_and_store_zero_point(self, measure):
+        science_id=self.add_capture(6,"Field")
+        path=Path(self.tmp.name)/"science.fit"; path.write_bytes(b"fits")
+        self.store.execute("UPDATE captures SET local_path=? WHERE id=?",(str(path),science_id))
+        reference_id=self.add_capture(20,"Field")
+        self.obs.residual_tracks=MagicMock(return_value=[{
+            "reference_capture_id":reference_id,"persistent":True,"ra":123.4,"dec":-20.5,
+            "observations":2,"max_snr":12,"capture_ids":[science_id],"detections":[]}])
+        candidate=self.obs.promote_track(reference_id,123.4,-20.5)
+        for index,magnitude in enumerate((12.0,13.0,14.0),1):
+            Catalog(self.store).add({"name":f"Ref {index}","kind":"reference_star",
+                "ra":123.4+index/100,"dec":-20.5,"catalog_magnitude":magnitude,
+                "photometric_band":"V","source":"test"})
+        measure.side_effect=[
+            {"instrumental_magnitude":-5.0,"snr":20,"calibrated":False},
+            {"instrumental_magnitude":-5.0,"snr":30,"calibrated":False},
+            {"instrumental_magnitude":-4.0,"snr":30,"calibrated":False},
+            {"instrumental_magnitude":-3.0,"snr":30,"calibrated":False}]
+        result=self.obs.calibrate_photometry(candidate["id"])
+        self.assertTrue(result["calibrated"]); self.assertTrue(result["reportable"])
+        self.assertEqual(result["calibrated_magnitude"],12.0)
+        self.assertEqual(self.store.candidate(candidate["id"])["magnitude"],12.0)
+        stored=json.loads(self.store.all("SELECT result FROM photometry_measurements")[0]["result"])
+        self.assertEqual(stored["reference_count"],3)
+        self.assertEqual(stored["zero_point"],17.0)
+
+    def test_calibration_requires_three_reference_stars(self):
+        self.obs._seed_candidate("Field",123.4,-20.5)
+        candidate=self.store.all("SELECT id FROM candidates")[0]
+        with self.assertRaisesRegex(ValueError,"3個以上"):
+            self.obs.calibrate_photometry(candidate["id"])
+
     @patch("s3obs.pipeline.render_fits_preview")
     @patch("s3obs.pipeline.inspect_fits")
     def test_import_last_image_downloads_previews_and_records(self, inspect, render):
