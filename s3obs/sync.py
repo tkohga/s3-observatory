@@ -76,6 +76,8 @@ class CatalogSync:
         data=tns_reply(result,{})
         return {
             "filters":find_aux_collection(data,{"filters","filter"}),
+            "flux_units":find_aux_collection(data,{"flux_units","flux units","fluxunits"}),
+            "at_types":find_aux_collection(data,{"at_types","at type","at_type"}),
             "instruments":find_aux_collection(data,{"instruments","instrument"}),
             "telescopes":find_aux_collection(data,{"telescopes","telescope"}),
             "groups":find_aux_collection(data,{"groups","reporting_groups","reporting groups"}),

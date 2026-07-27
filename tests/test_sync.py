@@ -68,10 +68,13 @@ class SyncTests(unittest.TestCase):
     @patch.dict(os.environ,{"TNS_API_KEY":"secret","TNS_BOT_ID":"42","TNS_BOT_NAME":"s3obs"})
     def test_tns_aux_values_normalizes_nested_collections(self):
         payload=json.dumps({"data":{"reply":{"filters":[{"id":1,"name":"Clear"}],
+            "flux_units":[{"id":2,"name":"ABMag"}],"at_types":[{"id":3,"name":"PSN"}],
             "instruments":{"3":"Other"},"telescopes":[{"value":2,"label":"Seestar"}],
             "reporting_groups":[{"id":4,"name":"Independent"}]}}}).encode()
         http=FakeHttp([payload]); values=CatalogSync(self.store,http).aux_values()
         self.assertEqual(values["filters"],[{"id":"1","name":"Clear"}])
+        self.assertEqual(values["flux_units"],[{"id":"2","name":"ABMag"}])
+        self.assertEqual(values["at_types"],[{"id":"3","name":"PSN"}])
         self.assertEqual(values["instruments"],[{"id":"3","name":"Other"}])
         self.assertEqual(values["telescopes"],[{"id":"2","name":"Seestar"}])
         self.assertEqual(values["groups"],[{"id":"4","name":"Independent"}])

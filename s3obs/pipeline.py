@@ -381,12 +381,11 @@ class Observatory:
             try: limiting=float(limiting)
             except ValueError as exc: raise ValueError("限界等級が不正です") from exc
             if not -5<=limiting<=40: raise ValueError("限界等級は-5〜40等で指定してください")
-        units=text("flux_units",20)
-        if units and units not in {"ABMag","VegaMag"}: raise ValueError("測光系はABMagまたはVegaMagです")
         metadata={"last_nondetection_datetime_utc":nondetection or None,
                   "limiting_magnitude":limiting if limiting!="" else None,
                   "archival_info":text("archival_info"),"filter_id":tns_id("filter_id"),
-                  "flux_units":units,"telescope_id":tns_id("telescope_id"),
+                  "flux_unit_id":tns_id("flux_unit_id"),"at_type_id":tns_id("at_type_id"),
+                  "telescope_id":tns_id("telescope_id"),
                   "instrument_id":tns_id("instrument_id"),"reporter":text("reporter",200),
                   "reporting_group_id":tns_id("reporting_group_id"),
                   "other_details":text("other_details"),
@@ -416,7 +415,8 @@ class Observatory:
             {"key":"discovery_photometry","label":"発見測光値","ready":c["magnitude"]>0,"required":True},
             {"key":"tns_crossmatch","label":"TNS既報天体との照合","ready":tns_checked,"required":True},
             {"key":"last_nondetection","label":"直前の非検出またはアーカイブ情報","ready":nondetection_ready,"required":True},
-            {"key":"tns_filter_id","label":"TNSフィルターIDと測光系","ready":metadata.get("filter_id") is not None and bool(metadata.get("flux_units")),"required":True},
+            {"key":"tns_filter_id","label":"TNSフィルターIDと測光単位ID","ready":metadata.get("filter_id") is not None and metadata.get("flux_unit_id") is not None,"required":True},
+            {"key":"at_type","label":"TNS AT種別ID","ready":metadata.get("at_type_id") is not None,"required":True},
             {"key":"tns_instrument_id","label":"TNS望遠鏡・装置ID","ready":metadata.get("telescope_id") is not None and metadata.get("instrument_id") is not None,"required":True},
             {"key":"other_details","label":"Other選択時の機材・フィルター詳細","ready":not other_selected or bool(metadata.get("other_details")),"required":True},
             {"key":"reporter","label":"報告者・グループID","ready":bool(metadata.get("reporter")) and metadata.get("reporting_group_id") is not None,"required":True},
