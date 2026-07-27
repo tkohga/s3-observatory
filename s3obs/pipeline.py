@@ -389,6 +389,7 @@ class Observatory:
                   "flux_units":units,"telescope_id":tns_id("telescope_id"),
                   "instrument_id":tns_id("instrument_id"),"reporter":text("reporter",200),
                   "reporting_group_id":tns_id("reporting_group_id"),
+                  "other_details":text("other_details"),
                   "mpc_checked_at":utcnow() if value.get("mpc_checked") is True else None}
         now=utcnow()
         self.store.execute("""INSERT INTO tns_report_metadata(candidate_id,data,updated_at) VALUES(?,?,?)
@@ -408,6 +409,7 @@ class Observatory:
         metadata=json.loads(metadata_rows[0]["data"]) if metadata_rows else {}
         nondetection_ready=bool(metadata.get("archival_info") or
             (metadata.get("last_nondetection_datetime_utc") and metadata.get("limiting_magnitude") is not None))
+        other_selected=any(metadata.get(key)==0 for key in ("filter_id","telescope_id","instrument_id"))
         checks=[
             {"key":"human_review","label":"人間による候補承認","ready":True,"required":True},
             {"key":"coordinates","label":"J2000座標","ready":-90<=c["dec"]<=90 and 0<=c["ra"]<360,"required":True},
@@ -416,6 +418,7 @@ class Observatory:
             {"key":"last_nondetection","label":"直前の非検出またはアーカイブ情報","ready":nondetection_ready,"required":True},
             {"key":"tns_filter_id","label":"TNSフィルターIDと測光系","ready":metadata.get("filter_id") is not None and bool(metadata.get("flux_units")),"required":True},
             {"key":"tns_instrument_id","label":"TNS望遠鏡・装置ID","ready":metadata.get("telescope_id") is not None and metadata.get("instrument_id") is not None,"required":True},
+            {"key":"other_details","label":"Other選択時の機材・フィルター詳細","ready":not other_selected or bool(metadata.get("other_details")),"required":True},
             {"key":"reporter","label":"報告者・グループID","ready":bool(metadata.get("reporter")) and metadata.get("reporting_group_id") is not None,"required":True},
             {"key":"mpc_check","label":"観測時刻を用いた小惑星照合","ready":bool(metadata.get("mpc_checked_at")),"required":True},
         ]

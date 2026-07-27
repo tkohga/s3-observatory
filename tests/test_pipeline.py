@@ -43,11 +43,25 @@ class PipelineTests(unittest.TestCase):
         report=self.obs.record_report_metadata(c["id"],{
             "archival_info":"No prior source in reference stack", "filter_id":"0",
             "flux_units":"ABMag", "telescope_id":"0", "instrument_id":"0",
+            "other_details":"Seestar S30 integrated RGB camera, unfiltered-equivalent",
             "reporter":"Test Observer", "reporting_group_id":"0", "mpc_checked":True})
         self.assertTrue(report["preflight"]["ready"])
         self.assertEqual(report["preflight"]["blocking_count"],0)
         self.assertFalse(report["submission_enabled"])
         self.assertEqual(report["metadata"]["filter_id"],0)
+
+    def test_tns_other_ids_require_descriptive_details(self):
+        self.obs._seed_candidate("M101",210.8,54.3); c=self.store.all("SELECT id FROM candidates")[0]
+        self.obs.review(c["id"],"approve")
+        self.store.execute("""INSERT INTO catalog_syncs(source,status,started_at,finished_at,imported)
+            VALUES('tns','completed','2026-01-01','2026-01-01',1)""")
+        report=self.obs.record_report_metadata(c["id"],{
+            "archival_info":"Reference checked", "filter_id":"0", "flux_units":"ABMag",
+            "telescope_id":"0", "instrument_id":"0", "reporter":"Observer",
+            "reporting_group_id":"0", "mpc_checked":True})
+        checks={item["key"]:item for item in report["preflight"]["checks"]}
+        self.assertFalse(checks["other_details"]["ready"])
+        self.assertFalse(report["preflight"]["ready"])
 
     def test_tns_report_metadata_validates_nondetection_time(self):
         self.obs._seed_candidate("M101",210.8,54.3); c=self.store.all("SELECT id FROM candidates")[0]
