@@ -357,6 +357,46 @@ class Observatory:
         self.log("測光値を記録", f"{candidate_id}: {magnitude:.2f} mag")
         return self.store.candidate(candidate_id)
 
+    def record_report_metadata(self, candidate_id, value):
+        candidate=self.store.candidate(candidate_id)
+        if not candidate: raise KeyError(candidate_id)
+        if candidate["status"]!="approved": raise PermissionError("人間による承認が必要です")
+        def text(key,limit=500): return str(value.get(key,"")).strip()[:limit]
+        def positive_id(key):
+            raw=text(key,20)
+            if not raw: return None
+            try: parsed=int(raw)
+            except ValueError as exc: raise ValueError(f"{key}はTNSの数値IDで指定してください") from exc
+            if parsed<=0: raise ValueError(f"{key}は正の数値IDで指定してください")
+            return parsed
+        nondetection=text("last_nondetection_datetime_utc",40)
+        if nondetection:
+            try: nondetection_dt=datetime.fromisoformat(nondetection.replace("Z","+00:00"))
+            except ValueError as exc: raise ValueError("直前非検出日時はISO 8601形式で指定してください") from exc
+            discovery_dt=datetime.fromisoformat(candidate["detected_at"].replace("Z","+00:00"))
+            if nondetection_dt.tzinfo is None or nondetection_dt>=discovery_dt:
+                raise ValueError("直前非検出日時はタイムゾーン付きで、発見日時より前にしてください")
+        limiting=text("limiting_magnitude",20)
+        if limiting:
+            try: limiting=float(limiting)
+            except ValueError as exc: raise ValueError("限界等級が不正です") from exc
+            if not -5<=limiting<=40: raise ValueError("限界等級は-5〜40等で指定してください")
+        units=text("flux_units",20)
+        if units and units not in {"ABMag","VegaMag"}: raise ValueError("測光系はABMagまたはVegaMagです")
+        metadata={"last_nondetection_datetime_utc":nondetection or None,
+                  "limiting_magnitude":limiting if limiting!="" else None,
+                  "archival_info":text("archival_info"),"filter_id":positive_id("filter_id"),
+                  "flux_units":units,"telescope_id":positive_id("telescope_id"),
+                  "instrument_id":positive_id("instrument_id"),"reporter":text("reporter",200),
+                  "reporting_group_id":positive_id("reporting_group_id"),
+                  "mpc_checked_at":utcnow() if value.get("mpc_checked") is True else None}
+        now=utcnow()
+        self.store.execute("""INSERT INTO tns_report_metadata(candidate_id,data,updated_at) VALUES(?,?,?)
+            ON CONFLICT(candidate_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at""",
+            (candidate_id,json.dumps(metadata,ensure_ascii=False),now))
+        self.log("TNS報告情報を更新", f"{candidate_id}: 送信前確認用メタデータ")
+        return self.report(candidate_id)
+
     def report(self, candidate_id):
         c = self.store.candidate(candidate_id)
         if not c or c["status"] != "approved": raise PermissionError("人間による承認が必要です")
@@ -364,21 +404,26 @@ class Observatory:
         latest_tns=self.store.all("""SELECT status,finished_at FROM catalog_syncs
             WHERE source='tns' ORDER BY id DESC LIMIT 1""")
         tns_checked=bool(latest_tns and latest_tns[0]["status"]=="completed")
+        metadata_rows=self.store.all("SELECT data,updated_at FROM tns_report_metadata WHERE candidate_id=?",(candidate_id,))
+        metadata=json.loads(metadata_rows[0]["data"]) if metadata_rows else {}
+        nondetection_ready=bool(metadata.get("archival_info") or
+            (metadata.get("last_nondetection_datetime_utc") and metadata.get("limiting_magnitude") is not None))
         checks=[
             {"key":"human_review","label":"人間による候補承認","ready":True,"required":True},
             {"key":"coordinates","label":"J2000座標","ready":-90<=c["dec"]<=90 and 0<=c["ra"]<360,"required":True},
             {"key":"discovery_photometry","label":"発見測光値","ready":c["magnitude"]>0,"required":True},
             {"key":"tns_crossmatch","label":"TNS既報天体との照合","ready":tns_checked,"required":True},
-            {"key":"last_nondetection","label":"直前の非検出またはアーカイブ情報","ready":False,"required":True},
-            {"key":"tns_filter_id","label":"TNSフィルターIDと測光系","ready":False,"required":True},
-            {"key":"tns_instrument_id","label":"TNS望遠鏡・装置ID","ready":False,"required":True},
-            {"key":"reporter","label":"報告者・グループID","ready":False,"required":True},
-            {"key":"mpc_check","label":"観測時刻を用いた小惑星照合","ready":False,"required":True},
+            {"key":"last_nondetection","label":"直前の非検出またはアーカイブ情報","ready":nondetection_ready,"required":True},
+            {"key":"tns_filter_id","label":"TNSフィルターIDと測光系","ready":bool(metadata.get("filter_id") and metadata.get("flux_units")),"required":True},
+            {"key":"tns_instrument_id","label":"TNS望遠鏡・装置ID","ready":bool(metadata.get("telescope_id") and metadata.get("instrument_id")),"required":True},
+            {"key":"reporter","label":"報告者・グループID","ready":bool(metadata.get("reporter") and metadata.get("reporting_group_id")),"required":True},
+            {"key":"mpc_check","label":"観測時刻を用いた小惑星照合","ready":bool(metadata.get("mpc_checked_at")),"required":True},
         ]
         blockers=sum(1 for check in checks if check["required"] and not check["ready"])
         return {"schema":"TNS discovery report draft", "internal_name":c["id"],
                 "ra_deg":c["ra"], "dec_deg":c["dec"], "discovery_datetime_utc":c["detected_at"],
                 "discovery_mag":c["magnitude"], "filter":"Seestar RGB (unfiltered-equivalent)",
                 "remarks":"DRAFT — verify astrometry, photometric system, MPC/TNS cross-match, and non-detection before submission.",
+                "metadata":metadata,
                 "preflight":{"ready":blockers==0,"blocking_count":blockers,"checks":checks},
                 "submission_enabled":False}

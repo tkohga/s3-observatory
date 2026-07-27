@@ -24,6 +24,13 @@
 .preflight-checks span { padding:7px 9px; border-radius:3px; background:#1a2024; color:var(--muted); font-size:9px; }
 .preflight-checks .ready { background:#1e2921; color:#b9db8c; }
 .preflight-checks .blocked { background:#302019; color:#ffad92; }
+.report-metadata { display:grid; grid-template-columns:1fr 1fr; gap:9px; margin:14px 0; padding:12px; border:1px solid var(--line); background:#090d10; }
+.report-metadata label { color:var(--muted); font-size:9px; }
+.report-metadata input,.report-metadata select { display:block; width:100%; margin-top:4px; padding:7px; border:1px solid var(--line); border-radius:3px; background:#11171b; color:var(--ink); }
+.report-metadata .wide { grid-column:1/-1; }
+.report-metadata .confirm { display:flex; align-items:center; gap:7px; color:#f1cf79; }
+.report-metadata .confirm input { width:auto; margin:0; }
+.report-metadata button { grid-column:1/-1; padding:9px; border:0; border-radius:3px; background:var(--lime); color:#080c0f; font-weight:700; cursor:pointer; }
 .live-panel { margin:16px 0; min-height:0; }
 .connection { padding:6px 9px; border-radius:3px; font-size:9px; background:#242b30; color:var(--muted); }
 .connection.connected { background:#1e2921; color:#b9db8c; }

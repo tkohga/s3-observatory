@@ -156,6 +156,10 @@ class Handler(BaseHTTPRequestHandler):
             try: return self.send_json(observatory.record_photometry(
                 cid,self.body().get("magnitude")))
             except (ValueError,KeyError) as e: return self.send_json({"error":str(e)},400)
+        if path.startswith("/api/candidates/") and path.endswith("/report-metadata"):
+            cid=path.split("/")[3]
+            try: return self.send_json(observatory.record_report_metadata(cid,self.body()))
+            except (ValueError,KeyError,PermissionError) as e: return self.send_json({"error":str(e)},400)
         self.send_error(404)
 
     def log_message(self, fmt, *args): pass

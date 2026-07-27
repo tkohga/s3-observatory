@@ -47,6 +47,10 @@ CREATE TABLE IF NOT EXISTS capture_references (
  target TEXT PRIMARY KEY, capture_id INTEGER NOT NULL REFERENCES captures(id),
  created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tns_report_metadata (
+ candidate_id TEXT PRIMARY KEY REFERENCES candidates(id),
+ data TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 """
 
 class Store:
