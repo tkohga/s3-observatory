@@ -41,13 +41,13 @@ class PipelineTests(unittest.TestCase):
         self.store.execute("""INSERT INTO catalog_syncs(source,status,started_at,finished_at,imported)
             VALUES('tns','completed','2026-01-01T00:00:00+00:00','2026-01-01T00:00:01+00:00',1)""")
         report=self.obs.record_report_metadata(c["id"],{
-            "archival_info":"No prior source in reference stack", "filter_id":"1",
-            "flux_units":"ABMag", "telescope_id":"2", "instrument_id":"3",
-            "reporter":"Test Observer", "reporting_group_id":"4", "mpc_checked":True})
+            "archival_info":"No prior source in reference stack", "filter_id":"0",
+            "flux_units":"ABMag", "telescope_id":"0", "instrument_id":"0",
+            "reporter":"Test Observer", "reporting_group_id":"0", "mpc_checked":True})
         self.assertTrue(report["preflight"]["ready"])
         self.assertEqual(report["preflight"]["blocking_count"],0)
         self.assertFalse(report["submission_enabled"])
-        self.assertEqual(report["metadata"]["filter_id"],1)
+        self.assertEqual(report["metadata"]["filter_id"],0)
 
     def test_tns_report_metadata_validates_nondetection_time(self):
         self.obs._seed_candidate("M101",210.8,54.3); c=self.store.all("SELECT id FROM candidates")[0]

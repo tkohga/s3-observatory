@@ -362,12 +362,12 @@ class Observatory:
         if not candidate: raise KeyError(candidate_id)
         if candidate["status"]!="approved": raise PermissionError("人間による承認が必要です")
         def text(key,limit=500): return str(value.get(key,"")).strip()[:limit]
-        def positive_id(key):
+        def tns_id(key):
             raw=text(key,20)
             if not raw: return None
             try: parsed=int(raw)
             except ValueError as exc: raise ValueError(f"{key}はTNSの数値IDで指定してください") from exc
-            if parsed<=0: raise ValueError(f"{key}は正の数値IDで指定してください")
+            if parsed<0: raise ValueError(f"{key}は0以上のTNS数値IDで指定してください")
             return parsed
         nondetection=text("last_nondetection_datetime_utc",40)
         if nondetection:
@@ -385,10 +385,10 @@ class Observatory:
         if units and units not in {"ABMag","VegaMag"}: raise ValueError("測光系はABMagまたはVegaMagです")
         metadata={"last_nondetection_datetime_utc":nondetection or None,
                   "limiting_magnitude":limiting if limiting!="" else None,
-                  "archival_info":text("archival_info"),"filter_id":positive_id("filter_id"),
-                  "flux_units":units,"telescope_id":positive_id("telescope_id"),
-                  "instrument_id":positive_id("instrument_id"),"reporter":text("reporter",200),
-                  "reporting_group_id":positive_id("reporting_group_id"),
+                  "archival_info":text("archival_info"),"filter_id":tns_id("filter_id"),
+                  "flux_units":units,"telescope_id":tns_id("telescope_id"),
+                  "instrument_id":tns_id("instrument_id"),"reporter":text("reporter",200),
+                  "reporting_group_id":tns_id("reporting_group_id"),
                   "mpc_checked_at":utcnow() if value.get("mpc_checked") is True else None}
         now=utcnow()
         self.store.execute("""INSERT INTO tns_report_metadata(candidate_id,data,updated_at) VALUES(?,?,?)
@@ -414,9 +414,9 @@ class Observatory:
             {"key":"discovery_photometry","label":"発見測光値","ready":c["magnitude"]>0,"required":True},
             {"key":"tns_crossmatch","label":"TNS既報天体との照合","ready":tns_checked,"required":True},
             {"key":"last_nondetection","label":"直前の非検出またはアーカイブ情報","ready":nondetection_ready,"required":True},
-            {"key":"tns_filter_id","label":"TNSフィルターIDと測光系","ready":bool(metadata.get("filter_id") and metadata.get("flux_units")),"required":True},
-            {"key":"tns_instrument_id","label":"TNS望遠鏡・装置ID","ready":bool(metadata.get("telescope_id") and metadata.get("instrument_id")),"required":True},
-            {"key":"reporter","label":"報告者・グループID","ready":bool(metadata.get("reporter") and metadata.get("reporting_group_id")),"required":True},
+            {"key":"tns_filter_id","label":"TNSフィルターIDと測光系","ready":metadata.get("filter_id") is not None and bool(metadata.get("flux_units")),"required":True},
+            {"key":"tns_instrument_id","label":"TNS望遠鏡・装置ID","ready":metadata.get("telescope_id") is not None and metadata.get("instrument_id") is not None,"required":True},
+            {"key":"reporter","label":"報告者・グループID","ready":bool(metadata.get("reporter")) and metadata.get("reporting_group_id") is not None,"required":True},
             {"key":"mpc_check","label":"観測時刻を用いた小惑星照合","ready":bool(metadata.get("mpc_checked_at")),"required":True},
         ]
         blockers=sum(1 for check in checks if check["required"] and not check["ready"])
