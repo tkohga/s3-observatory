@@ -29,6 +29,11 @@ class PipelineTests(unittest.TestCase):
         self.obs.review(c["id"],"approve")
         report=self.obs.report(c["id"])
         self.assertFalse(report["submission_enabled"])
+        self.assertFalse(report["preflight"]["ready"])
+        self.assertGreater(report["preflight"]["blocking_count"],0)
+        checks={item["key"]:item for item in report["preflight"]["checks"]}
+        self.assertTrue(checks["human_review"]["ready"])
+        self.assertFalse(checks["last_nondetection"]["ready"])
     def test_invalid_review_action(self):
         self.obs._seed_candidate("M101",210.8,54.3); c=self.store.all("SELECT id FROM candidates")[0]
         with self.assertRaises(ValueError): self.obs.review(c["id"],"send-now")

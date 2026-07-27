@@ -361,8 +361,24 @@ class Observatory:
         c = self.store.candidate(candidate_id)
         if not c or c["status"] != "approved": raise PermissionError("人間による承認が必要です")
         if c["magnitude"] <= 0: raise PermissionError("測光値が必要です")
+        latest_tns=self.store.all("""SELECT status,finished_at FROM catalog_syncs
+            WHERE source='tns' ORDER BY id DESC LIMIT 1""")
+        tns_checked=bool(latest_tns and latest_tns[0]["status"]=="completed")
+        checks=[
+            {"key":"human_review","label":"人間による候補承認","ready":True,"required":True},
+            {"key":"coordinates","label":"J2000座標","ready":-90<=c["dec"]<=90 and 0<=c["ra"]<360,"required":True},
+            {"key":"discovery_photometry","label":"発見測光値","ready":c["magnitude"]>0,"required":True},
+            {"key":"tns_crossmatch","label":"TNS既報天体との照合","ready":tns_checked,"required":True},
+            {"key":"last_nondetection","label":"直前の非検出またはアーカイブ情報","ready":False,"required":True},
+            {"key":"tns_filter_id","label":"TNSフィルターIDと測光系","ready":False,"required":True},
+            {"key":"tns_instrument_id","label":"TNS望遠鏡・装置ID","ready":False,"required":True},
+            {"key":"reporter","label":"報告者・グループID","ready":False,"required":True},
+            {"key":"mpc_check","label":"観測時刻を用いた小惑星照合","ready":False,"required":True},
+        ]
+        blockers=sum(1 for check in checks if check["required"] and not check["ready"])
         return {"schema":"TNS discovery report draft", "internal_name":c["id"],
                 "ra_deg":c["ra"], "dec_deg":c["dec"], "discovery_datetime_utc":c["detected_at"],
                 "discovery_mag":c["magnitude"], "filter":"Seestar RGB (unfiltered-equivalent)",
                 "remarks":"DRAFT — verify astrometry, photometric system, MPC/TNS cross-match, and non-detection before submission.",
+                "preflight":{"ready":blockers==0,"blocking_count":blockers,"checks":checks},
                 "submission_enabled":False}
