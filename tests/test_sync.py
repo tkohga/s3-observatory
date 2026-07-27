@@ -65,6 +65,18 @@ class SyncTests(unittest.TestCase):
         self.assertFalse(status["configured"])
         self.assertEqual(status["last_sync"]["imported"],12)
 
+    @patch.dict(os.environ,{"TNS_API_KEY":"secret","TNS_BOT_ID":"42","TNS_BOT_NAME":"s3obs"})
+    def test_tns_aux_values_normalizes_nested_collections(self):
+        payload=json.dumps({"data":{"reply":{"filters":[{"id":1,"name":"Clear"}],
+            "instruments":{"3":"Other"},"telescopes":[{"value":2,"label":"Seestar"}],
+            "reporting_groups":[{"id":4,"name":"Independent"}]}}}).encode()
+        http=FakeHttp([payload]); values=CatalogSync(self.store,http).aux_values()
+        self.assertEqual(values["filters"],[{"id":"1","name":"Clear"}])
+        self.assertEqual(values["instruments"],[{"id":"3","name":"Other"}])
+        self.assertEqual(values["telescopes"],[{"id":"2","name":"Seestar"}])
+        self.assertEqual(values["groups"],[{"id":"4","name":"Independent"}])
+        self.assertNotIn("secret",str(http.calls[0][2]))
+
     def test_angle_parsing_and_range_validation(self):
         self.assertEqual(parse_angle("01:00:00",True),15)
         self.assertEqual(parse_angle("-30:30:00"),-30.5)

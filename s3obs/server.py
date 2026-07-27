@@ -92,6 +92,10 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/api/missions": return self.send_json(store.all("SELECT * FROM missions ORDER BY id DESC LIMIT 20"))
         if path=="/api/catalog": return self.send_json(store.all("SELECT * FROM known_objects ORDER BY id DESC LIMIT 200"))
         if path=="/api/catalog/status": return self.send_json(CatalogSync(store).status())
+        if path=="/api/tns/values":
+            try: return self.send_json(CatalogSync(store).aux_values())
+            except ValueError as e: return self.send_json({"error":str(e)},400)
+            except Exception as e: return self.send_json({"error":f"TNS選択肢の取得に失敗しました: {e}"},502)
         if path=="/api/catalog/syncs": return self.send_json(store.all("SELECT * FROM catalog_syncs ORDER BY id DESC LIMIT 20"))
         if path.startswith("/api/report/"):
             try: return self.send_json(observatory.report(path.rsplit('/',1)[-1]))

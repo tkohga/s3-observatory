@@ -21,6 +21,28 @@ def tns_reply(payload, default):
     if isinstance(data,dict) and "reply" in data: return data["reply"]
     return data
 
+def normalize_aux_items(value):
+    items=[]
+    if isinstance(value,dict):
+        value=[{"id":key,"name":label} for key,label in value.items()]
+    for item in value if isinstance(value,list) else []:
+        if not isinstance(item,dict): continue
+        item_id=item.get("id",item.get("value",item.get("key")))
+        name=item.get("name",item.get("label",item.get("value")))
+        if item_id is None or name is None: continue
+        items.append({"id":str(item_id),"name":str(name)})
+    return items
+
+def find_aux_collection(data, aliases):
+    if not isinstance(data,dict): return []
+    lowered={str(key).lower():value for key,value in data.items()}
+    for alias in aliases:
+        if alias in lowered: return normalize_aux_items(lowered[alias])
+    for value in data.values():
+        found=find_aux_collection(value,aliases)
+        if found: return found
+    return []
+
 class HttpClient:
     def request(self, url, fields=None, headers=None, max_bytes=5_000_000):
         data = urlencode(fields).encode() if fields is not None else None
@@ -44,6 +66,19 @@ class CatalogSync:
             "bot_name":credentials[2] if all(credentials) else None,
             "last_sync":rows[0] if rows else None,
             "submission_enabled":False,
+        }
+
+    def aux_values(self):
+        api_key,bot_id,bot_name=(os.getenv("TNS_API_KEY"),os.getenv("TNS_BOT_ID"),os.getenv("TNS_BOT_NAME"))
+        if not all((api_key,bot_id,bot_name)): raise ValueError("TNS_API_KEY / TNS_BOT_ID / TNS_BOT_NAME が必要です")
+        marker=json.dumps({"tns_id":int(bot_id),"type":"bot","name":bot_name},separators=(",",":"))
+        result=json.loads(self.http.request(self.TNS_URL+"/values",{"api_key":api_key},{"User-Agent":"tns_marker"+marker}))
+        data=tns_reply(result,{})
+        return {
+            "filters":find_aux_collection(data,{"filters","filter"}),
+            "instruments":find_aux_collection(data,{"instruments","instrument"}),
+            "telescopes":find_aux_collection(data,{"telescopes","telescope"}),
+            "groups":find_aux_collection(data,{"groups","reporting_groups","reporting groups"}),
         }
 
     def run(self,source,ra,dec,radius_arcmin=15):
