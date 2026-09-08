@@ -234,7 +234,7 @@ class PipelineTests(unittest.TestCase):
         for index,magnitude in enumerate((12.0,13.0,14.0,15.0),1):
             Catalog(self.store).add({"name":f"Ref {index}","kind":"reference_star",
                 "ra":123.4+index/100,"dec":-20.5,"catalog_magnitude":magnitude,
-                "photometric_band":"V","source":"test"})
+                "photometric_band":"V","source":"APASS DR9 / CDS VizieR"})
         Catalog(self.store).add({"name":"B Ref","kind":"reference_star","ra":123.5,"dec":-20.5,
             "catalog_magnitude":13,"photometric_band":"B","source":"test"})
         measure.side_effect=[
@@ -287,6 +287,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(args[:3],("apass",111.2,-22.3))
         self.assertAlmostEqual(args[3],33.54,places=2)
         self.assertEqual(result["reference_stars_imported"],12)
+        self.assertFalse(result["catalog_fallback_used"])
         self.assertEqual(result["reference_nondetection"]["limiting_magnitude"],18.5)
         stored=json.loads(self.store.all("SELECT result FROM nondetection_measurements")[0]["result"])
         self.assertEqual(stored["capture_id"],reference_id)

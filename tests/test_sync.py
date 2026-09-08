@@ -43,6 +43,21 @@ deg\tdeg\tmag\tmag\tmag\tmag
         self.assertIn("-source=II%2F336%2Fapass9",http.request.call_args.args[0])
         self.assertEqual(self.store.all("SELECT status FROM catalog_syncs ORDER BY id DESC")[0]["status"],"completed")
 
+    def test_gaia_sync_transforms_bp_rp_to_v_with_systematic_error(self):
+        response=b"""# Gaia DR3\nSource\tRA_ICRS\tDE_ICRS\tGmag\tBPmag\tRPmag\te_Gmag
+ \tdeg\tdeg\tmag\tmag\tmag\tmag
+-------------------\t---------------\t---------------\t---------\t---------\t---------\t---------
+123456\t210.81\t+54.37\t12.802347\t13.058239\t12.389627\t0.002765
+"""
+        http=MagicMock(); http.request.return_value=response
+        result=CatalogSync(self.store,http).run("gaia",210.8,54.3,15)
+        self.assertEqual(result["imported"],1)
+        star=self.store.all("SELECT * FROM known_objects")[0]
+        self.assertEqual(star["photometric_band"],"V")
+        self.assertGreater(star["catalog_magnitude"],star["catalog_magnitude_error"])
+        self.assertGreaterEqual(star["catalog_magnitude_error"],.03017)
+        self.assertIn("Gaia DR3 transformed V",star["source"])
+
     @patch.dict(os.environ,{"TNS_API_KEY":"secret","TNS_BOT_ID":"42","TNS_BOT_NAME":"s3obs"})
     def test_tns_sync_fetches_exact_object_coordinates(self):
         search=json.dumps({"data":{"reply":[{"prefix":"AT","objname":"2026abc"}]}}).encode()

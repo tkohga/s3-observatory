@@ -407,6 +407,11 @@ class Observatory:
         if not candidate: raise KeyError(candidate_id)
         references=Catalog(self.store).reference_stars()
         if len(references)<3: raise ValueError("ゼロ点校正には同一バンドの比較星が3個以上必要です")
+        apass=[star for star in references if str(star.get("source","")).startswith("APASS DR9")]
+        gaia=[star for star in references if str(star.get("source","")).startswith("Gaia DR3 transformed V")]
+        other=[star for star in references if star not in apass and star not in gaia]
+        # Never mix direct APASS V magnitudes with Gaia-derived V magnitudes.
+        references=apass if len(apass)>=3 else gaia if len(gaia)>=3 else other
         grouped={}
         for star in references: grouped.setdefault(star["photometric_band"],[]).append(star)
         band="V" if len(grouped.get("V",[]))>=3 else max(grouped,key=lambda key:len(grouped[key]))
@@ -424,6 +429,7 @@ class Observatory:
                 zero_points.append(star["catalog_magnitude"]-result["instrumental_magnitude"])
                 used.append({"id":star["id"],"name":star["name"],"catalog_magnitude":star["catalog_magnitude"],
                              "catalog_magnitude_error":star.get("catalog_magnitude_error"),
+                             "source":star.get("source"),
                              "instrumental_magnitude":result["instrumental_magnitude"],"snr":result["snr"]})
             if len(zero_points)<3: continue
             zero_point=statistics.median(zero_points)
@@ -443,6 +449,7 @@ class Observatory:
             result={**measurement,"zero_point":round(zero_point,5),
                     "zero_point_scatter":round(scatter,5),"reference_count":len(used),
                     "reference_stars":used,"photometric_band":band,
+                    "calibration_catalogs":sorted({star.get("source") for star in used if star.get("source")}),
                     "calibrated_magnitude":round(calibrated_magnitude,5),"calibrated":True}
             calibrated.append(result)
         if not calibrated: raise ValueError("3個以上の比較星を測定できる撮影FITSがありません")
@@ -487,6 +494,9 @@ class Observatory:
             radius_arcmin=max(5,min(60,.5*math.hypot(width*scale_x,height*scale_y)*60))
         except (KeyError,TypeError,ValueError): pass
         sync=CatalogSync(self.store).run("apass",ra,dec,radius_arcmin)
+        fallback=None
+        if sync["imported"]<3:
+            fallback=CatalogSync(self.store).run("gaia",ra,dec,radius_arcmin)
         result=self.calibrate_photometry(candidate_id)
         try: reference_id=int(candidate.get("image_before"))
         except (TypeError,ValueError): reference_id=None
@@ -504,6 +514,8 @@ class Observatory:
                     (candidate_id,reference_id,utcnow(),json.dumps(nondetection)))
                 result["reference_nondetection"]=nondetection
         result["reference_stars_imported"]=sync["imported"]
+        result["gaia_reference_stars_imported"]=fallback["imported"] if fallback else 0
+        result["catalog_fallback_used"]=bool(fallback)
         result["catalog_center"]={"ra":round(ra,6),"dec":round(dec,6),
                                   "radius_arcmin":round(radius_arcmin,2)}
         return result
@@ -580,7 +592,10 @@ class Observatory:
             if result.get("calibrated"):
                 calibrated.append({**result,"capture_id":row["capture_id"],"captured_at":row["captured_at"]})
         if calibrated:
-            photometry={"method":"aperture_photometry","catalog":"APASS DR9 / CDS VizieR",
+            catalogs=sorted({catalog for item in calibrated for catalog in item.get("calibration_catalogs",[])})
+            photometry={"method":"aperture_photometry","catalogs":catalogs,
+                "catalog":" + ".join(catalogs) or "unknown",
+                "gaia_transformed_v":any("Gaia DR3 transformed V" in catalog for catalog in catalogs),
                 "band":calibrated[0].get("photometric_band"),"magnitude":c["magnitude"],
                 "uncertainty_magnitude":max(item.get("uncertainty_magnitude",0) for item in calibrated),
                 "capture_count":len(calibrated),

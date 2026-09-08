@@ -2,6 +2,7 @@ import json
 import os
 import csv
 import io
+import math
 from datetime import datetime, timezone
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -58,6 +59,7 @@ class CatalogSync:
     VSX_URL="https://www.aavso.org/vsx/index.php"
     TNS_URL="https://www.wis-tns.org/api/get"
     APASS_URL="https://vizier.cds.unistra.fr/viz-bin/asu-tsv"
+    GAIA_URL="https://vizier.cds.unistra.fr/viz-bin/asu-tsv"
     def __init__(self,store,http=None): self.store,self.http=store,http or HttpClient()
 
     def status(self):
@@ -89,12 +91,13 @@ class CatalogSync:
     def run(self,source,ra,dec,radius_arcmin=15):
         ra,dec,radius_arcmin=float(ra),float(dec),float(radius_arcmin)
         if not 0<=ra<360 or not -90<=dec<=90 or not .1<=radius_arcmin<=120: raise ValueError("同期範囲が不正です")
-        if source not in {"vsx","tns","apass"}: raise ValueError("未対応の同期元です")
+        if source not in {"vsx","tns","apass","gaia"}: raise ValueError("未対応の同期元です")
         sync_id=self.store.execute("INSERT INTO catalog_syncs(source,status,started_at) VALUES(?,'running',?)",(source,utcnow()))
         try:
             if source=="vsx": imported=self._vsx(ra,dec,radius_arcmin)
             elif source=="tns": imported=self._tns(ra,dec,radius_arcmin)
-            else: imported=self._apass(ra,dec,radius_arcmin)
+            elif source=="apass": imported=self._apass(ra,dec,radius_arcmin)
+            else: imported=self._gaia(ra,dec,radius_arcmin)
             self.store.execute("UPDATE catalog_syncs SET status='completed',finished_at=?,imported=? WHERE id=?",(utcnow(),imported,sync_id))
             return {"sync_id":sync_id,"source":source,"imported":imported}
         except Exception as exc:
@@ -135,6 +138,32 @@ class CatalogSync:
                 "match_radius_arcsec":3,"source":"APASS DR9 / CDS VizieR",
                 "catalog_magnitude":vmag,"catalog_magnitude_error":error,
                 "photometric_band":"V"})
+            imported+=1
+        return imported
+
+    def _gaia(self,ra,dec,radius_arcmin):
+        query=urlencode({"-source":"I/355/gaiadr3","-c":f"{ra} {dec}",
+            "-c.rm":radius_arcmin,"-out":"Source,RA_ICRS,DE_ICRS,Gmag,BPmag,RPmag,e_Gmag",
+            "-out.max":100,"-sort":"_r","Gmag":"10..16"})
+        text=self.http.request(self.GAIA_URL+"?"+query).decode("utf-8","replace")
+        lines=[line for line in text.splitlines() if line and not line.startswith("#")]
+        try: header_index=next(index for index,line in enumerate(lines) if line.startswith("Source\t"))
+        except StopIteration as exc: raise ValueError("Gaia応答に比較星テーブルがありません") from exc
+        rows=csv.DictReader(io.StringIO("\n".join([lines[header_index]]+lines[header_index+3:])),delimiter="\t")
+        catalog=Catalog(self.store); imported=0
+        for row in rows:
+            try:
+                source_id=row["Source"].strip(); obj_ra=float(row["RA_ICRS"]); obj_dec=float(row["DE_ICRS"])
+                gmag=float(row["Gmag"]); bp=float(row["BPmag"]); rp=float(row["RPmag"])
+                g_error=float(row["e_Gmag"]); color=bp-rp
+            except (KeyError,TypeError,ValueError): continue
+            if not source_id or not -.5<color<5 or g_error>.05: continue
+            g_minus_v=-.02704+.01424*color-.2156*color**2+.01426*color**3
+            catalog.upsert({"name":f"Gaia DR3 {source_id}","kind":"reference_star",
+                "ra":obj_ra,"dec":obj_dec,"match_radius_arcsec":3,
+                "source":"Gaia DR3 transformed V (ESA EDR3 relation)",
+                "catalog_magnitude":gmag-g_minus_v,
+                "catalog_magnitude_error":math.hypot(g_error,.03017),"photometric_band":"V"})
             imported+=1
         return imported
 
