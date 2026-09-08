@@ -28,6 +28,8 @@
 .report-metadata label { color:var(--muted); font-size:9px; }
 .report-metadata input,.report-metadata select { display:block; width:100%; margin-top:4px; padding:7px; border:1px solid var(--line); border-radius:3px; background:#11171b; color:var(--ink); }
 .report-metadata .wide { grid-column:1/-1; }
+.mpc-check { border:1px solid var(--line); padding:10px; }
+.mpc-check p { color:var(--muted); font-size:10px; }
 .report-metadata .confirm { display:flex; align-items:center; gap:7px; color:#f1cf79; }
 .report-metadata .confirm input { width:auto; margin:0; }
 .report-metadata button { grid-column:1/-1; padding:9px; border:0; border-radius:3px; background:var(--lime); color:#080c0f; font-weight:700; cursor:pointer; }

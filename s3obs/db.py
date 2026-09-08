@@ -65,6 +65,13 @@ CREATE TABLE IF NOT EXISTS nondetection_measurements (
  capture_id INTEGER NOT NULL REFERENCES captures(id),
  measured_at TEXT NOT NULL, result TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mpc_checks (
+ candidate_id TEXT PRIMARY KEY REFERENCES candidates(id),
+ checked_at TEXT NOT NULL, observation_time_utc TEXT NOT NULL,
+ observatory_code TEXT NOT NULL, radius_arcmin REAL NOT NULL,
+ limiting_magnitude REAL NOT NULL, result_status TEXT NOT NULL,
+ matches TEXT NOT NULL, notes TEXT NOT NULL, request TEXT NOT NULL
+);
 """
 
 class Store:

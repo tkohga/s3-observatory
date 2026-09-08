@@ -44,7 +44,10 @@ class PipelineTests(unittest.TestCase):
             "archival_info":"No prior source in reference stack", "filter_id":"0",
             "flux_unit_id":"0", "at_type_id":"1", "telescope_id":"0", "instrument_id":"0",
             "other_details":"Seestar S30 integrated RGB camera, unfiltered-equivalent",
-            "reporter":"Test Observer", "reporting_group_id":"0", "mpc_checked":True})
+            "reporter":"Test Observer", "reporting_group_id":"0"})
+        self.obs.record_mpc_check(c["id"],{"observatory_code":"A01","limiting_magnitude":18,
+                                          "result_status":"no_match"})
+        report=self.obs.report(c["id"])
         self.assertTrue(report["preflight"]["ready"])
         self.assertEqual(report["preflight"]["blocking_count"],0)
         self.assertFalse(report["submission_enabled"])
@@ -58,7 +61,7 @@ class PipelineTests(unittest.TestCase):
         report=self.obs.record_report_metadata(c["id"],{
             "archival_info":"Reference checked", "filter_id":"0", "flux_unit_id":"0", "at_type_id":"1",
             "telescope_id":"0", "instrument_id":"0", "reporter":"Observer",
-            "reporting_group_id":"0", "mpc_checked":True})
+            "reporting_group_id":"0"})
         checks={item["key"]:item for item in report["preflight"]["checks"]}
         self.assertFalse(checks["other_details"]["ready"])
         self.assertFalse(report["preflight"]["ready"])
@@ -70,6 +73,22 @@ class PipelineTests(unittest.TestCase):
             self.obs.record_report_metadata(c["id"],{
                 "last_nondetection_datetime_utc":"2099-01-01T00:00:00+00:00",
                 "limiting_magnitude":"20"})
+
+    def test_mpc_packet_formats_official_form_values_and_records_result(self):
+        self.obs._seed_candidate("Field",210.8,-20.5); c=self.store.all("SELECT id FROM candidates")[0]
+        packet=self.obs.prepare_mpc_check(c["id"],{"observatory_code":"A01","limiting_magnitude":18})
+        self.assertEqual(packet["request"]["ra"],"14 03 12.00")
+        self.assertEqual(packet["request"]["dec"],"-20 30 00.00")
+        self.assertEqual(packet["request"]["limiting_v_magnitude"],19)
+        saved=self.obs.record_mpc_check(c["id"],{"observatory_code":"A01",
+            "limiting_magnitude":18,"result_status":"no_match"})
+        self.assertEqual(saved["result_status"],"no_match")
+
+    def test_mpc_possible_match_requires_name(self):
+        self.obs._seed_candidate("Field",10,20); cid=self.store.all("SELECT id FROM candidates")[0]["id"]
+        with self.assertRaisesRegex(ValueError,"名称"):
+            self.obs.record_mpc_check(cid,{"observatory_code":"A01","limiting_magnitude":18,
+                                           "result_status":"possible_match"})
     def test_invalid_review_action(self):
         self.obs._seed_candidate("M101",210.8,54.3); c=self.store.all("SELECT id FROM candidates")[0]
         with self.assertRaises(ValueError): self.obs.review(c["id"],"send-now")

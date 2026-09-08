@@ -17,6 +17,12 @@ from .imaging import (analyze_pair, associate_sources, inspect_fits,
 
 def utcnow(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
+def _sexagesimal(value, *, ra=False):
+    value=(value/15 if ra else abs(value))
+    units=int(value); minutes=int((value-units)*60)
+    seconds=((value-units)*60-minutes)*60
+    return f"{units:02d} {minutes:02d} {seconds:05.2f}"
+
 class SafetyError(RuntimeError): pass
 
 class SafetyInterlock:
@@ -551,14 +557,91 @@ class Observatory:
                   "telescope_id":tns_id("telescope_id"),
                   "instrument_id":tns_id("instrument_id"),"reporter":text("reporter",200),
                   "reporting_group_id":tns_id("reporting_group_id"),
-                  "other_details":text("other_details"),
-                  "mpc_checked_at":utcnow() if value.get("mpc_checked") is True else None}
+                  "other_details":text("other_details")}
         now=utcnow()
         self.store.execute("""INSERT INTO tns_report_metadata(candidate_id,data,updated_at) VALUES(?,?,?)
             ON CONFLICT(candidate_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at""",
             (candidate_id,json.dumps(metadata,ensure_ascii=False),now))
         self.log("TNS報告情報を更新", f"{candidate_id}: 送信前確認用メタデータ")
         return self.report(candidate_id)
+
+    def prepare_mpc_check(self, candidate_id, value=None):
+        """Build exact inputs for the official interactive MPC MPChecker form."""
+        candidate=self.store.candidate(candidate_id)
+        if not candidate: raise KeyError(candidate_id)
+        value=value or {}
+        code=str(value.get("observatory_code") or os.getenv("S3OBS_MPC_OBSERVATORY_CODE","")).strip().upper()
+        if code and (len(code)!=3 or not code.isalnum()):
+            raise ValueError("MPC観測所コードは3文字で指定してください（例: 500）")
+        radius=float(value.get("radius_arcmin",15))
+        if not 5<=radius<=300: raise ValueError("検索半径は5〜300分角で指定してください")
+        capture_ids=[]
+        try: capture_ids=[int(v) for v in json.loads(candidate.get("image_after") or "[]")]
+        except (TypeError,ValueError,json.JSONDecodeError): pass
+        times=[]
+        if capture_ids:
+            marks=",".join("?" for _ in capture_ids)
+            times=[row["captured_at"] for row in self.store.all(
+                f"SELECT captured_at FROM captures WHERE id IN ({marks}) ORDER BY captured_at",capture_ids)]
+        observed=times[0] if times else candidate["detected_at"]
+        try:
+            moment=datetime.fromisoformat(str(observed).replace("Z","+00:00"))
+        except ValueError as exc: raise ValueError("観測日時をISO 8601形式として解釈できません") from exc
+        assumed_utc=moment.tzinfo is None
+        if assumed_utc: moment=moment.replace(tzinfo=timezone.utc)
+        moment=moment.astimezone(timezone.utc)
+        metadata_rows=self.store.all("SELECT data FROM tns_report_metadata WHERE candidate_id=?",(candidate_id,))
+        metadata=json.loads(metadata_rows[0]["data"]) if metadata_rows else {}
+        nondetection=self.store.all("SELECT result FROM nondetection_measurements WHERE candidate_id=?",(candidate_id,))
+        automatic=json.loads(nondetection[0]["result"]) if nondetection else {}
+        raw_limit=value.get("limiting_magnitude") or metadata.get("limiting_magnitude") or automatic.get("limiting_magnitude")
+        if raw_limit in (None,""):
+            raise ValueError("MPC照合には観測画像の限界等級が必要です。先に自動測光するか、限界等級を入力してください")
+        limiting=float(raw_limit)
+        if not -5<=limiting<=40: raise ValueError("限界等級は-5〜40等で指定してください")
+        search_limit=min(40,limiting+1)
+        day=moment.day+(moment.hour+moment.minute/60+moment.second/3600)/24
+        request={"year":moment.year,"month":moment.month,"day_utc":round(day,6),
+                 "ra":_sexagesimal(candidate["ra"],ra=True),
+                 "dec":("-" if candidate["dec"]<0 else "+")+_sexagesimal(abs(candidate["dec"])),
+                 "radius_arcmin":radius,"limiting_v_magnitude":round(search_limit,2),
+                 "observatory_code":code or None}
+        return {"candidate_id":candidate_id,"service_url":"https://minorplanetcenter.net/cgi-bin/checkmp.cgi",
+                "configured":bool(code),"observation_time_utc":moment.isoformat(),
+                "time_source":"science_capture" if times else "candidate_detection",
+                "fits_timezone_assumed_utc":assumed_utc,"image_limiting_magnitude":limiting,
+                "request":request,"existing":self._mpc_check(candidate_id)}
+
+    def _mpc_check(self, candidate_id):
+        rows=self.store.all("SELECT * FROM mpc_checks WHERE candidate_id=?",(candidate_id,))
+        if not rows: return None
+        row=rows[0]; row["matches"]=json.loads(row["matches"]); row["request"]=json.loads(row["request"])
+        return row
+
+    def record_mpc_check(self, candidate_id, value):
+        packet=self.prepare_mpc_check(candidate_id,value)
+        if not packet["configured"]: raise ValueError("MPC観測所コードを入力してください")
+        status=str(value.get("result_status","")).strip()
+        if status not in {"no_match","possible_match"}:
+            raise ValueError("MPC照合結果は no_match または possible_match を指定してください")
+        matches=str(value.get("matches","")).strip()[:1000]
+        notes=str(value.get("notes","")).strip()[:2000]
+        if status=="possible_match" and not matches:
+            raise ValueError("一致候補の名称を記録してください")
+        now=utcnow(); request=packet["request"]
+        self.store.execute("""INSERT INTO mpc_checks
+            (candidate_id,checked_at,observation_time_utc,observatory_code,radius_arcmin,
+             limiting_magnitude,result_status,matches,notes,request) VALUES(?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(candidate_id) DO UPDATE SET checked_at=excluded.checked_at,
+             observation_time_utc=excluded.observation_time_utc,observatory_code=excluded.observatory_code,
+             radius_arcmin=excluded.radius_arcmin,limiting_magnitude=excluded.limiting_magnitude,
+             result_status=excluded.result_status,matches=excluded.matches,notes=excluded.notes,request=excluded.request""",
+            (candidate_id,now,packet["observation_time_utc"],request["observatory_code"],
+             request["radius_arcmin"],request["limiting_v_magnitude"],status,
+             json.dumps([x.strip() for x in matches.split(",") if x.strip()],ensure_ascii=False),notes,
+             json.dumps(request,ensure_ascii=False)))
+        self.log("MPC照合結果を記録",f"{candidate_id}: {status}","success" if status=="no_match" else "warning")
+        return self._mpc_check(candidate_id)
 
     def report(self, candidate_id):
         c = self.store.candidate(candidate_id)
@@ -569,6 +652,7 @@ class Observatory:
         tns_checked=bool(latest_tns and latest_tns[0]["status"]=="completed")
         metadata_rows=self.store.all("SELECT data,updated_at FROM tns_report_metadata WHERE candidate_id=?",(candidate_id,))
         metadata=json.loads(metadata_rows[0]["data"]) if metadata_rows else {}
+        mpc_check=self._mpc_check(candidate_id)
         nondetection_rows=self.store.all("SELECT result FROM nondetection_measurements WHERE candidate_id=?",(candidate_id,))
         automatic_nondetection=json.loads(nondetection_rows[0]["result"]) if nondetection_rows else None
         automatic_nondetection_ready=False
@@ -621,7 +705,8 @@ class Observatory:
             {"key":"tns_instrument_id","label":"TNS望遠鏡・装置ID","ready":metadata.get("telescope_id") is not None and metadata.get("instrument_id") is not None,"required":True},
             {"key":"other_details","label":"Other選択時の機材・フィルター詳細","ready":not other_selected or bool(metadata.get("other_details")),"required":True},
             {"key":"reporter","label":"報告者・グループID","ready":bool(metadata.get("reporter")) and metadata.get("reporting_group_id") is not None,"required":True},
-            {"key":"mpc_check","label":"観測時刻を用いた小惑星照合","ready":bool(metadata.get("mpc_checked_at")),"required":True},
+            {"key":"mpc_check","label":"観測時刻・観測地点を用いたMPC小惑星照合",
+             "ready":bool(mpc_check and mpc_check["result_status"]=="no_match"),"required":True},
         ]
         blockers=sum(1 for check in checks if check["required"] and not check["ready"])
         return {"schema":"TNS discovery report draft", "internal_name":c["id"],
@@ -632,6 +717,7 @@ class Observatory:
                 "photometry":photometry,
                 "last_nondetection":automatic_nondetection,
                 "last_nondetection_time_valid":automatic_nondetection_ready,
+                "mpc_check":mpc_check,
                 "remarks":"DRAFT — verify astrometry, photometric system, MPC/TNS cross-match, and non-detection before submission.",
                 "metadata":metadata,
                 "preflight":{"ready":blockers==0,"blocking_count":blockers,"checks":checks},
