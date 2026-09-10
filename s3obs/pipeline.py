@@ -570,7 +570,14 @@ class Observatory:
         candidate=self.store.candidate(candidate_id)
         if not candidate: raise KeyError(candidate_id)
         value=value or {}
-        code=str(value.get("observatory_code") or os.getenv("S3OBS_MPC_OBSERVATORY_CODE","")).strip().upper()
+        supplied_code=str(value.get("observatory_code") or os.getenv("S3OBS_MPC_OBSERVATORY_CODE","")).strip().upper()
+        mode=str(value.get("mode") or ("formal" if supplied_code else "reference")).strip()
+        if mode not in {"reference","formal"}: raise ValueError("MPC照合モードが不正です")
+        code="500" if mode=="reference" else supplied_code
+        if mode=="formal" and not code:
+            raise ValueError("正式照合には自分の観測地点へ発行されたMPC観測所コードが必要です")
+        if mode=="formal" and code=="500":
+            raise ValueError("500は地心であり正式な観測地点コードではありません。参考照合を選択してください")
         if code and (len(code)!=3 or not code.isalnum()):
             raise ValueError("MPC観測所コードは3文字で指定してください（例: 500）")
         radius=float(value.get("radius_arcmin",15))
@@ -605,9 +612,12 @@ class Observatory:
                  "ra":_sexagesimal(candidate["ra"],ra=True),
                  "dec":("-" if candidate["dec"]<0 else "+")+_sexagesimal(abs(candidate["dec"])),
                  "radius_arcmin":radius,"limiting_v_magnitude":round(search_limit,2),
-                 "observatory_code":code or None}
+                 "observatory_code":code,"mode":mode}
         return {"candidate_id":candidate_id,"service_url":"https://minorplanetcenter.net/cgi-bin/checkmp.cgi",
-                "configured":bool(code),"observation_time_utc":moment.isoformat(),
+                "configured":True,"mode":mode,
+                "verification_level":"reference_geocentric" if mode=="reference" else "formal_topocentric",
+                "warning":("地心コード500による参考照合です。近距離天体は視差により見逃す可能性があります。"
+                           if mode=="reference" else None),"observation_time_utc":moment.isoformat(),
                 "time_source":"science_capture" if times else "candidate_detection",
                 "fits_timezone_assumed_utc":assumed_utc,"image_limiting_magnitude":limiting,
                 "request":request,"existing":self._mpc_check(candidate_id)}
@@ -620,7 +630,6 @@ class Observatory:
 
     def record_mpc_check(self, candidate_id, value):
         packet=self.prepare_mpc_check(candidate_id,value)
-        if not packet["configured"]: raise ValueError("MPC観測所コードを入力してください")
         status=str(value.get("result_status","")).strip()
         if status not in {"no_match","possible_match"}:
             raise ValueError("MPC照合結果は no_match または possible_match を指定してください")
@@ -705,7 +714,8 @@ class Observatory:
             {"key":"tns_instrument_id","label":"TNS望遠鏡・装置ID","ready":metadata.get("telescope_id") is not None and metadata.get("instrument_id") is not None,"required":True},
             {"key":"other_details","label":"Other選択時の機材・フィルター詳細","ready":not other_selected or bool(metadata.get("other_details")),"required":True},
             {"key":"reporter","label":"報告者・グループID","ready":bool(metadata.get("reporter")) and metadata.get("reporting_group_id") is not None,"required":True},
-            {"key":"mpc_check","label":"観測時刻・観測地点を用いたMPC小惑星照合",
+            {"key":"mpc_check","label":("MPC小惑星照合（地心500・参考）" if mpc_check and
+              mpc_check["request"].get("mode")=="reference" else "MPC小惑星照合（観測地点コード）"),
              "ready":bool(mpc_check and mpc_check["result_status"]=="no_match"),"required":True},
         ]
         blockers=sum(1 for check in checks if check["required"] and not check["ready"])
@@ -718,6 +728,8 @@ class Observatory:
                 "last_nondetection":automatic_nondetection,
                 "last_nondetection_time_valid":automatic_nondetection_ready,
                 "mpc_check":mpc_check,
+                "mpc_crossmatch_note":("Geocentric MPC code 500 reference check; nearby-object parallax may remain."
+                    if mpc_check and mpc_check["request"].get("mode")=="reference" else None),
                 "remarks":"DRAFT — verify astrometry, photometric system, MPC/TNS cross-match, and non-detection before submission.",
                 "metadata":metadata,
                 "preflight":{"ready":blockers==0,"blocking_count":blockers,"checks":checks},

@@ -89,6 +89,21 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"名称"):
             self.obs.record_mpc_check(cid,{"observatory_code":"A01","limiting_magnitude":18,
                                            "result_status":"possible_match"})
+
+    def test_mpc_reference_mode_uses_geocenter_and_is_traceable(self):
+        self.obs._seed_candidate("Field",10,20); cid=self.store.all("SELECT id FROM candidates")[0]["id"]
+        packet=self.obs.prepare_mpc_check(cid,{"mode":"reference","limiting_magnitude":18})
+        self.assertEqual(packet["request"]["observatory_code"],"500")
+        self.assertEqual(packet["verification_level"],"reference_geocentric")
+        saved=self.obs.record_mpc_check(cid,{"mode":"reference","limiting_magnitude":18,
+                                             "result_status":"no_match"})
+        self.assertEqual(saved["request"]["mode"],"reference")
+
+    def test_formal_mpc_mode_rejects_geocenter(self):
+        self.obs._seed_candidate("Field",10,20); cid=self.store.all("SELECT id FROM candidates")[0]["id"]
+        with self.assertRaisesRegex(ValueError,"地心"):
+            self.obs.prepare_mpc_check(cid,{"mode":"formal","observatory_code":"500",
+                                            "limiting_magnitude":18})
     def test_invalid_review_action(self):
         self.obs._seed_candidate("M101",210.8,54.3); c=self.store.all("SELECT id FROM candidates")[0]
         with self.assertRaises(ValueError): self.obs.review(c["id"],"send-now")
