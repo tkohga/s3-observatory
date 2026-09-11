@@ -1,6 +1,6 @@
 import tempfile
 import unittest
-from s3obs.astrometry import pixel_to_sky
+from s3obs.astrometry import pixel_to_sky, sky_to_pixel
 from s3obs.catalog import Catalog, angular_distance_arcsec
 from s3obs.db import Store
 
@@ -16,6 +16,8 @@ class AstrometryCatalogTests(unittest.TestCase):
         self.assertAlmostEqual(center_ra,210); self.assertAlmostEqual(center_dec,54)
         ra,dec=pixel_to_sky(header,16,15)
         self.assertLess(ra,210); self.assertAlmostEqual(dec,54,places=4)
+        x,y=sky_to_pixel(header,ra,dec)
+        self.assertAlmostEqual(x,16,places=5); self.assertAlmostEqual(y,15,places=5)
 
     def test_wcs_requires_complete_scale(self):
         with self.assertRaises(ValueError): pixel_to_sky({"CRPIX1":1},0,0)
@@ -32,5 +34,17 @@ class AstrometryCatalogTests(unittest.TestCase):
     def test_catalog_validation(self):
         with self.assertRaises(ValueError): Catalog(self.store).add({"name":"bad","kind":"unknown","ra":1,"dec":2})
         self.assertAlmostEqual(angular_distance_arcsec(10,20,10,20),0)
+
+    def test_reference_star_requires_magnitude_and_band(self):
+        catalog=Catalog(self.store)
+        with self.assertRaisesRegex(ValueError,"カタログ等級"):
+            catalog.add({"name":"Ref 1","kind":"reference_star","ra":10,"dec":20})
+        catalog.add({"name":"Ref 1","kind":"reference_star","ra":10,"dec":20,
+                     "catalog_magnitude":12.3,"catalog_magnitude_error":.04,
+                     "photometric_band":"v"})
+        star=catalog.reference_stars()[0]
+        self.assertEqual(star["catalog_magnitude"],12.3)
+        self.assertEqual(star["photometric_band"],"V")
+        self.assertEqual(star["catalog_magnitude_error"],.04)
 
 if __name__=="__main__": unittest.main()
