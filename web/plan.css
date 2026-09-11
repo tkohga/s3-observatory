@@ -30,6 +30,9 @@
 .report-metadata .wide { grid-column:1/-1; }
 .mpc-check { border:1px solid var(--line); padding:10px; }
 .mpc-check p { color:var(--muted); font-size:10px; }
+.mpc-check pre { white-space:pre-wrap; font-size:10px; color:var(--ink); }
+.mpc-link { display:inline-block; padding:7px 10px; background:var(--lime); color:#0b0f0b; text-decoration:none; border-radius:3px; font-size:11px; font-weight:700; }
+.mpc-result-actions { display:flex; gap:7px; margin-top:9px; }
 .report-metadata .confirm { display:flex; align-items:center; gap:7px; color:#f1cf79; }
 .report-metadata .confirm input { width:auto; margin:0; }
 .report-metadata button { grid-column:1/-1; padding:9px; border:0; border-radius:3px; background:var(--lime); color:#080c0f; font-weight:700; cursor:pointer; }
